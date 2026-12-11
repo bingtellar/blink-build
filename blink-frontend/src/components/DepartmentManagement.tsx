@@ -1,9 +1,9 @@
-// sandbox-1/src/components/DepartmentManagement.tsx
+
 import React, { useState, useEffect } from 'react';
-import { getSubAccounts, createSubAccount } from '../services/api'; // 🌟 This fixes your import error
+import { getSubAccounts, createSubAccount } from '../services/api';
 import { PlusIcon, WalletIcon, CopyIcon, CheckIcon } from 'lucide-react';
 
-const DepartmentManagement = ({ userId }: { userId: number }) => {
+const DepartmentManagement = ({ userId }: { userId: string | number }) => {
   const [departments, setDepartments] = useState<any[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [newName, setNewName] = useState("");
@@ -16,7 +16,7 @@ const DepartmentManagement = ({ userId }: { userId: number }) => {
 
   const loadDepartments = async () => {
     try {
-      const data = await getSubAccounts(userId);
+      const data = await getSubAccounts(String(userId));
       setDepartments(data);
     } catch (err) {
       console.error(err);
@@ -29,10 +29,10 @@ const DepartmentManagement = ({ userId }: { userId: number }) => {
     e.preventDefault();
     if (!newName) return;
     try {
-      await createSubAccount(userId, newName);
+      await createSubAccount(String(userId), newName);
       setNewName("");
       setIsModalOpen(false);
-      loadDepartments(); 
+      loadDepartments();
     } catch (err) {
       console.error(err);
     }

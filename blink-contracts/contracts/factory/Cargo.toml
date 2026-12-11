@@ -9,5 +9,10 @@ crate-type = ["cdylib"]
 [dependencies]
 soroban-sdk = { workspace = true }
 blink-types = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+ed25519-dalek = "2.2.0"
+
 [lints]
 workspace = true

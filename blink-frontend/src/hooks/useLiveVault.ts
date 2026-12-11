@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
+import { createHorizonServer, getUsdcAsset } from '../config/stellar';
 
 export const useLiveVault = (walletAddress?: string) => {
-  const [balances, setBalances] = useState<{ xlm: string, usdc: string | null }>({ xlm: "0.00", usdc: null });
-  const [hasUsdcTrustline, setHasUsdcTrustline] = useState(true); 
+  const [balances, setBalances] = useState<{ xlm: string; usdc: string | null }>({ xlm: "0.00", usdc: null });
+  const [hasUsdcTrustline, setHasUsdcTrustline] = useState(true);
   const [isSyncing, setIsSyncing] = useState(true);
 
   useEffect(() => {
@@ -13,29 +14,27 @@ export const useLiveVault = (walletAddress?: string) => {
 
     const fetchBalances = async () => {
       try {
-        const IS_MAINNET = import.meta.env.MODE === 'production';
-        const HORIZON_URL = import.meta.env.VITE_HORIZON_URL || (IS_MAINNET ? "https://horizon.stellar.org" : "https://horizon-testnet.stellar.org");
+        const horizonServer = createHorizonServer();
+        const account = await horizonServer.loadAccount(walletAddress);
+        const expectedUsdcIssuer = getUsdcAsset().getIssuer();
 
-        const res = await fetch(`${HORIZON_URL}/accounts/${walletAddress}`);
-        
-        if (res.status === 404) {
-          setBalances({ xlm: "0.00", usdc: null });
-          setHasUsdcTrustline(false);
-          return;
-        }
-
-        const data = await res.json();
-        const xlmData = data.balances.find((b: any) => b.asset_type === 'native');
-        const usdcData = data.balances.find((b: any) => b.asset_code === 'USDC'); 
+        const xlmData = account.balances.find((b: any) => b.asset_type === 'native');
+        const usdcData = account.balances.find(
+          (b: any) => b.asset_code === 'USDC' && b.asset_issuer === expectedUsdcIssuer
+        );
 
         setBalances({
           xlm: xlmData ? parseFloat(xlmData.balance).toFixed(2) : "0.00",
           usdc: usdcData ? parseFloat(usdcData.balance).toFixed(2) : null
         });
-        
-        setHasUsdcTrustline(!!usdcData);
 
-      } catch (error) {
+        setHasUsdcTrustline(!!usdcData);
+      } catch (error: any) {
+        if (error?.response?.status === 404) {
+          setBalances({ xlm: "0.00", usdc: null });
+          setHasUsdcTrustline(false);
+          return;
+        }
         console.warn("Horizon network sync skipped.");
       } finally {
         setIsSyncing(false);
@@ -44,28 +43,23 @@ export const useLiveVault = (walletAddress?: string) => {
 
     fetchBalances();
 
-    // 🌟 BULK-PROOF EVENT BUS
-    let syncTimeout: NodeJS.Timeout;
+    let syncTimeout: ReturnType<typeof setTimeout>;
 
     const handleOnChainSync = () => {
-        clearTimeout(syncTimeout);
-        syncTimeout = setTimeout(() => {
-             console.log(`⚡ Storm settled. Re-syncing Horizon balances...`);
-             fetchBalances();
-        }, 2000);
-    };
-    
-    window.addEventListener('BLINK_ONCHAIN_SYNC', handleOnChainSync);
-    
-    // 60s fallback to reduce RPC pressure
-    const interval = setInterval(fetchBalances, 60000);
-    
-    return () => {
-        clearTimeout(syncTimeout);
-        clearInterval(interval);
-        window.removeEventListener('BLINK_ONCHAIN_SYNC', handleOnChainSync);
+      clearTimeout(syncTimeout);
+      syncTimeout = setTimeout(() => {
+        fetchBalances();
+      }, 2000);
     };
 
+    window.addEventListener('BLINK_ONCHAIN_SYNC', handleOnChainSync);
+    const interval = setInterval(fetchBalances, 60000);
+
+    return () => {
+      clearTimeout(syncTimeout);
+      clearInterval(interval);
+      window.removeEventListener('BLINK_ONCHAIN_SYNC', handleOnChainSync);
+    };
   }, [walletAddress]);
 
   return { balances, hasUsdcTrustline, isSyncing };

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { validate } from '../validate';
 import { authenticateToken } from '../middleware/auth';
 import { CryptoController } from '../controllers/CryptoController';
+import { IS_MAINNET } from '../config/stellar';
 
 const router = express.Router();
 
@@ -31,7 +32,9 @@ const mintSchema = z.object({
 // 🟢 CROSS-CHAIN & NATIVE CRYPTO WITHDRAWAL INITIATION
 router.post('/withdrawal/initiate', authenticateToken, validate(initiateCryptoWithdrawalSchema), CryptoController.initiateWithdrawal);
 
-// 🟢 DEV FAUCET (Local testing only - Controller blocks this in production)
-router.post('/mint-usdc', validate(mintSchema), CryptoController.mintUsdc);
+// 🟢 DEV FAUCET (Local Testnet only - Never mounted on Mainnet or production)
+if (!IS_MAINNET && process.env.NODE_ENV !== 'production') {
+  router.post('/mint-usdc', validate(mintSchema), CryptoController.mintUsdc);
+}
 
 export default router;

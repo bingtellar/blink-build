@@ -1,10 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import { ChevronLeft, ChevronRight, Copy, Info, Check, X, Loader2 } from "lucide-react";
-import { CRYPTO_NETWORKS, getNetworkDetails } from "../../../utils/constants";
-import { AccountData } from "../MainDashboard"; // 🌟 FIX 1: Imported the master interface!
-
-// 🌐 ENVIRONMENT-AWARE API ROUTING
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:3001/api";
+import { CRYPTO_NETWORKS } from "../../../utils/constants";
+import { API_BASE } from "../../../config/stellar";
+import { AccountData } from "../MainDashboard";
 
 interface CryptoDepositProps {
   onClose: () => void;
@@ -29,13 +27,15 @@ export const CryptoDeposit = ({ onClose, onBack, showToast, onSuccess, activeAcc
   const baselineTxIds = useRef<Set<string>>(new Set());
 
   // 🛡️ ZERO-TRUST FIX: Never fall back to dummy data. If missing, it stays empty.
-  const currentNetworkData = getNetworkDetails(selectedNetwork);
   const realDepositAddress = activeAccount?.muxedAddress || activeAccount?.walletAddress || "";
 
-  // ROUTING: Override the global memo with the exact Sub-Account routing number (Muxed ID)
-  const displayMemo = selectedNetwork === "Stellar" && activeAccount?.muxedId && activeAccount.muxedId !== "MASTER_WALLET" 
-    ? activeAccount.muxedId 
-    : currentNetworkData.memo;
+  // ROUTING: Only show a memo for Stellar sub-accounts; Master Wallets need no memo
+  const displayMemo =
+    selectedNetwork === "Stellar" &&
+    activeAccount?.muxedId &&
+    activeAccount.muxedId !== "MASTER_WALLET"
+      ? activeAccount.muxedId
+      : null;
 
   useEffect(() => {
     isMounted.current = true;
@@ -67,17 +67,19 @@ export const CryptoDeposit = ({ onClose, onBack, showToast, onSuccess, activeAcc
   }, [activeAccount?.id]);
 
   const handleCopy = (text: string, type: 'address' | 'memo') => {
+    if (!text) return;
     navigator.clipboard.writeText(text);
     if (type === 'address') { setCopiedAddress(true); setTimeout(() => setCopiedAddress(false), 2000); }
     else if (type === 'memo') { setCopiedMemo(true); setTimeout(() => setCopiedMemo(false), 2000); }
   };
 
   const startListeningForDeposit = () => {
+    if (pollingInterval.current) clearInterval(pollingInterval.current);
     setStep("CRYPTO_PROCESSING");
-    setProcessingPhase(0); 
+    setProcessingPhase(0);
 
     setTimeout(() => {
-      if (isMounted.current && processingPhase === 0) setProcessingPhase(1);
+      if (isMounted.current) setProcessingPhase((prev) => (prev === 0 ? 1 : prev));
     }, 3000);
 
     pollingInterval.current = setInterval(async () => {
@@ -158,21 +160,38 @@ export const CryptoDeposit = ({ onClose, onBack, showToast, onSuccess, activeAcc
               <div className="mb-5">
                 <p className="text-[11px] text-[#A3A3A3] mb-2.5">Deposit USDC via any of this Network</p>
                 <div className="border border-[#F0F0EF] rounded-[16px] overflow-hidden bg-white/80 backdrop-blur-sm">
-                  {CRYPTO_NETWORKS.map((net, idx) => (
-                    <button
-                      key={net.name}
-                      onClick={() => { setSelectedNetwork(net.name); setStep("QR_PAYMENT"); }}
-                      className={`w-full flex items-center justify-between px-4 py-3 hover:bg-[#FAFAFA] transition-colors ${idx !== CRYPTO_NETWORKS.length - 1 ? "border-b border-[#F0F0EF]" : ""}`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-5 h-5 flex items-center justify-center bg-[#F5F5F4] rounded-full overflow-hidden shrink-0 border border-[#E8E8E8]">
-                          <img src={net.icon} alt={net.name} className="w-full h-full object-cover rounded-full" />
+                  {CRYPTO_NETWORKS.map((net, idx) => {
+                    const isStellar = net.name === "Stellar";
+                    return (
+                      <button
+                        key={net.name}
+                        onClick={() => {
+                          if (!isStellar) {
+                            showToast(`${net.name} direct USDC deposits are coming soon. Please deposit via Stellar.`);
+                            return;
+                          }
+                          setSelectedNetwork(net.name);
+                          setStep("QR_PAYMENT");
+                        }}
+                        className={`w-full flex items-center justify-between px-4 py-3 hover:bg-[#FAFAFA] transition-colors ${
+                          idx !== CRYPTO_NETWORKS.length - 1 ? "border-b border-[#F0F0EF]" : ""
+                        } ${!isStellar ? "opacity-60" : ""}`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="w-5 h-5 flex items-center justify-center bg-[#F5F5F4] rounded-full overflow-hidden shrink-0 border border-[#E8E8E8]">
+                            <img src={net.icon} alt={net.name} className="w-full h-full object-cover rounded-full" />
+                          </div>
+                          <span className="text-[13px] font-medium text-[#1A1A1A]">{net.name}</span>
+                          {!isStellar && (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#F5F5F4] text-[#757575]">
+                              Soon
+                            </span>
+                          )}
                         </div>
-                        <span className="text-[13px] font-medium text-[#1A1A1A]">{net.name}</span>
-                      </div>
-                      <ChevronRight size={14} className="text-[#D1D1D1]" />
-                    </button>
-                  ))}
+                        <ChevronRight size={14} className="text-[#D1D1D1]" />
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
               

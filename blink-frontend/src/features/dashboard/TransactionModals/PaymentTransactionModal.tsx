@@ -10,7 +10,8 @@ import { PLATFORM_FEES } from "../../../utils/constants";
 import { api } from "../../../lib/api";
 
 // Blockchain & Crypto dependencies
-import { rpc, Keypair, TransactionBuilder, Networks, Contract, Account, Horizon } from "@stellar/stellar-sdk";
+import { rpc, Keypair, TransactionBuilder, Contract, Account } from "@stellar/stellar-sdk";
+import { IS_MAINNET, NETWORK_PASSPHRASE, createHorizonServer, createSorobanServer } from "../../../config/stellar";
 import { LocalCryptoUtil } from "../../../utils/LocalCryptoUtil";
 
 
@@ -76,7 +77,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
   const [isYieldFetching, setIsYieldFetching] = useState(false);
 
   // DYNAMIC EXPLORER ROUTING: Automatically swaps between Testnet and Mainnet
-  const explorerNetwork = import.meta.env.VITE_STELLAR_NETWORK === 'mainnet' ? 'public' : 'testnet';
+  const explorerNetwork = IS_MAINNET ? 'public' : 'testnet';
 
 
   const liveTx = useMemo(() => {
@@ -496,15 +497,9 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
       }
       if (!rawSecretKey || !rawSecretKey.startsWith("S")) throw new Error("Incorrect PIN. Invalid key.");
 
-      // 2. Setup Soroban Network
-      const isMainnet = import.meta.env.VITE_STELLAR_NETWORK === 'mainnet';
-      const horizonUrl = isMainnet ? "https://horizon.stellar.org/" : "https://horizon-testnet.stellar.org/";
-      const sorobanUrl = isMainnet ? "https://mainnet.sorobanrpc.com/" : "https://soroban-testnet.stellar.org/";
-      const currentNetwork = isMainnet ? Networks.PUBLIC : Networks.TESTNET;
-
       const userKeypair = Keypair.fromSecret(rawSecretKey);
-      const sorobanServer = new rpc.Server(sorobanUrl);
-      const horizonServer = new Horizon.Server(horizonUrl);
+      const sorobanServer = createSorobanServer();
+      const horizonServer = createHorizonServer();
 
       let baseAccount;
       try {
@@ -537,7 +532,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
           const vaultContract = new Contract(targetContractId);
           const simAccount = new Account(userKeypair.publicKey(), currentSeq.toString());
           
-          const tx = new TransactionBuilder(simAccount, { fee: "1000000", networkPassphrase: currentNetwork })
+          const tx = new TransactionBuilder(simAccount, { fee: "1000000", networkPassphrase: NETWORK_PASSPHRASE })
             .addOperation(vaultContract.call("cancel"))
             .setTimeout(180)
             .build();

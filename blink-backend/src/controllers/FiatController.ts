@@ -22,17 +22,21 @@ import { NotificationService } from '../services/NotificationService';
 import { sseService } from '../services/SSEService';
 import { EmailService } from '../services/EmailService'; 
 
-import { 
-    rpc, 
-    TransactionBuilder, 
-    Networks, 
-    Keypair, 
-    Transaction, 
-    Contract, 
-    Address, 
-    nativeToScVal,
-    scValToNative
-} from '@stellar/stellar-sdk'; 
+import {
+  rpc,
+  TransactionBuilder,
+  Keypair,
+  Transaction,
+  Contract,
+  Address,
+  nativeToScVal,
+  scValToNative
+} from '@stellar/stellar-sdk';
+import {
+  NETWORK_PASSPHRASE,
+  USDC_CONTRACT_ID,
+  createSorobanServer,
+} from '../config/stellar';
 
 // ============================================================================
 // ⚙️ CONFIGURATION & ENVIRONMENT LOADERS
@@ -44,18 +48,18 @@ const getBingtellarConfig = () => ({
 });
 
 export const getStellarConfig = () => ({
-    rpcUrl: process.env.STELLAR_RPC_URL || "https://soroban-testnet.stellar.org",
-    networkPassphrase: process.env.NODE_ENV === 'production' ? Networks.PUBLIC : Networks.TESTNET,
-    nativeTokenId: process.env.VITE_USDC_CONTRACT_ID || "CCRKWNDORTBX5XFCQIM7PZEH6AEBZSPYKAWOYL65DL3OYIXO65Y3UYGJ"
+  rpcUrl: String((createSorobanServer() as any).serverURL || ''),
+  networkPassphrase: NETWORK_PASSPHRASE,
+  nativeTokenId: USDC_CONTRACT_ID,
 });
 
 const FIAT_CONFIG = {
   NGN: {
-    methods: ['bank_transfer'], rateToUsdc: 1410.50, rateToFiat: 1380.00, 
+    methods: ['bank_transfer'], rateToUsdc: 1410.50, rateToFiat: 1380.00,
     instructions: { bank_transfer: { bankName: "Guaranty Trust Bank (GTB)", accountName: "Bingtellar Operations Ltd", accountNumber: "0123456789", note: "Please include your Reference ID in the transfer description." } }
   },
   KES: {
-    methods: ['mobile_money', 'bank_transfer'], rateToUsdc: 135.20, rateToFiat: 130.00, 
+    methods: ['mobile_money', 'bank_transfer'], rateToUsdc: 135.20, rateToFiat: 130.00,
     instructions: {
       mobile_money: { provider: "M-PESA", paybillNumber: "888888", accountNumber: "BINGTELLAR", note: "Use your Reference ID as the account number." },
       bank_transfer: { bankName: "Equity Bank", accountName: "Bingtellar Kenya", accountNumber: "111222333444", note: "Transfers may take up to 2 hours to clear." }
@@ -68,31 +72,44 @@ const FIAT_CONFIG = {
 };
 
 export const executeOnChainRefund = async (destinationAddress: string, amountUsdc: number, reason: string) => {
-    try {
-        const { rpcUrl, networkPassphrase, nativeTokenId } = getStellarConfig();
-        const TREASURY_SECRET = process.env.PLATFORM_FUNDING_SECRET; 
-        if (!TREASURY_SECRET) throw new Error("Missing treasury credentials for refund");
+  try {
+    const { networkPassphrase, nativeTokenId } = getStellarConfig();
+    const treasurySecret = process.env.TREASURY_SECRET || process.env.PLATFORM_FUNDING_SECRET;
+    if (!treasurySecret) throw new Error("Missing TREASURY_SECRET / PLATFORM_FUNDING_SECRET for refund");
 
-        const amountInStroops = BigInt(Math.floor(amountUsdc * 10000000));
-        const server = new rpc.Server(rpcUrl);
-        const adminKeypair = Keypair.fromSecret(TREASURY_SECRET);
-        const adminAccount = await server.getAccount(adminKeypair.publicKey());
-        const tokenContract = new Contract(nativeTokenId);
+    const amountInStroops = BigInt(Math.round(amountUsdc * 10_000_000));
+    const server = createSorobanServer();
+    const treasuryKeypair = Keypair.fromSecret(treasurySecret);
+    const treasuryAccount = await server.getAccount(treasuryKeypair.publicKey());
+    const tokenContract = new Contract(nativeTokenId);
 
-        const refundTx = new TransactionBuilder(adminAccount, { fee: "1000", networkPassphrase })
-            .addOperation(tokenContract.call("mint", new Address(destinationAddress).toScVal(), nativeToScVal(amountInStroops, { type: 'i128' })))
-            .setTimeout(30).build();
+    const rawRefundTx = new TransactionBuilder(treasuryAccount, { fee: "100000", networkPassphrase })
+      .addOperation(
+        tokenContract.call(
+          "transfer",
+          new Address(treasuryKeypair.publicKey()).toScVal(),
+          new Address(destinationAddress).toScVal(),
+          nativeToScVal(amountInStroops, { type: 'i128' })
+        )
+      )
+      .setTimeout(60)
+      .build();
 
-        refundTx.sign(adminKeypair);
-        const sendResponse = await server.sendTransaction(refundTx);
-        
-        logger.info(`[Refund Engine] Refunded ${amountUsdc} USDC to ${destinationAddress}. Hash: ${sendResponse.hash}. Reason: ${reason}`);
-        return sendResponse.hash;
-    } catch (error: any) {
-        logger.error(`[CRITICAL ALERT] Refund Engine failed: ${error.message}`);
-        await NotificationService.alertAdmin('fiat_alert', 'URGENT: Refund Failed', `System failed to auto-refund ${amountUsdc} USDC to ${destinationAddress}.`);
-        return null;
+    const preparedRefundTx = await server.prepareTransaction(rawRefundTx);
+    preparedRefundTx.sign(treasuryKeypair);
+    const sendResponse = await server.sendTransaction(preparedRefundTx);
+
+    if (sendResponse.status === "ERROR") {
+      throw new Error(`Refund broadcast rejected: ${JSON.stringify(sendResponse)}`);
     }
+
+    logger.info(`[Refund Engine] Refunded ${amountUsdc} USDC to ${destinationAddress}. Hash: ${sendResponse.hash}. Reason: ${reason}`);
+    return sendResponse.hash;
+  } catch (error: any) {
+    logger.error(`[CRITICAL ALERT] Refund Engine failed: ${error.message}`);
+    await NotificationService.alertAdmin('fiat_alert', 'URGENT: Refund Failed', `System failed to auto-refund ${amountUsdc} USDC to ${destinationAddress}.`);
+    return null;
+  }
 };
 
 // ============================================================================
@@ -302,7 +319,7 @@ export const FiatController = {
             // 🚀 2. EXECUTE BLOCKCHAIN WITH DEEP XDR INSPECTION
             // =========================================================
             let confirmedTxHash = "processing...";
-            const { rpcUrl, networkPassphrase } = getStellarConfig();
+            const { networkPassphrase } = getStellarConfig();
 
             try {
                 const platformSecret = process.env.PLATFORM_FUNDING_SECRET;
@@ -329,7 +346,7 @@ export const FiatController = {
                 if (contractIdStr !== expectedNativeTokenId) throw new Error("Security validation failed: Interacting with an unauthorized smart contract.");
                 if (functionName !== 'transfer' || args.length < 3) throw new Error("Security validation failed: Expected a standard transfer invocation.");
 
-                const expectedTreasury = process.env.VITE_TREASURY_ADDRESS || process.env.PLATFORM_TREASURY;
+                const expectedTreasury = process.env.TREASURY_ADDRESS || process.env.PLATFORM_TREASURY || process.env.VITE_TREASURY_ADDRESS;
                 const expectedStroops = BigInt(Math.floor(usdcAmount * 10000000));
                 
                 const parsedDestination = scValToNative(args[1]);
@@ -343,7 +360,7 @@ export const FiatController = {
                 const feeBumpTx = TransactionBuilder.buildFeeBumpTransaction(bingtellarGasKeypair, "100000", innerTx, networkPassphrase);
                 feeBumpTx.sign(bingtellarGasKeypair);
 
-                const server = new rpc.Server(rpcUrl);
+                const server = createSorobanServer();
                 const sendResponse = await server.sendTransaction(feeBumpTx);
                 if (sendResponse.status === "ERROR") throw new Error("Mempool rejected execution.");
 

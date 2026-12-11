@@ -1,4 +1,9 @@
-import { rpc, Contract, Address, Account, TransactionBuilder, Networks, scValToNative } from '@stellar/stellar-sdk';
+import { rpc, Contract, Address, Account, TransactionBuilder, scValToNative } from '@stellar/stellar-sdk';
+import {
+  NETWORK_PASSPHRASE,
+  USDC_CONTRACT_ID,
+  createSorobanServer,
+} from '../../config/stellar';
 
 export const StatusBadge = ({ status }: { status: string }) => {
   const s = status?.toLowerCase() || "";
@@ -21,23 +26,25 @@ export const timeAgo = (dateStr: string) => {
 export const fetchLiveSorobanBalance = async (walletAddress: string) => {
   if (!walletAddress || !walletAddress.startsWith("G")) return null;
   try {
-    const server = new rpc.Server("https://soroban-testnet.stellar.org");
-    const tokenContractId = import.meta.env.VITE_TESTNET_USDC || "CCRKWNDORTBX5XFCQIM7PZEH6AEBZSPYKAWOYL65DL3OYIXO65Y3UYGJ";
-    const tokenContract = new Contract(tokenContractId);
-    
+    const server = createSorobanServer();
+    const tokenContract = new Contract(USDC_CONTRACT_ID);
+
     const dummyAccount = new Account("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF", "0");
-    const tx = new TransactionBuilder(dummyAccount, { fee: "100", networkPassphrase: Networks.TESTNET })
+    const tx = new TransactionBuilder(dummyAccount, {
+      fee: "100",
+      networkPassphrase: NETWORK_PASSPHRASE,
+    })
       .addOperation(tokenContract.call("balance", new Address(walletAddress).toScVal()))
       .setTimeout(30)
       .build();
 
     const simResponse = await server.simulateTransaction(tx);
     if (rpc.Api.isSimulationSuccess(simResponse)) {
-       const stroops = scValToNative(simResponse.result!.retval);
-       return Number(stroops) / 10000000;
+      const stroops = scValToNative(simResponse.result!.retval);
+      return Number(stroops) / 10_000_000;
     }
     return null;
-  } catch (error) {
+  } catch {
     return null;
   }
 };

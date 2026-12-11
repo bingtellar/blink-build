@@ -1,5 +1,3 @@
-import React from "react";
-
 export const GoogleIcon = () => (
   <svg
     viewBox="0 0 24 24"

@@ -6,8 +6,8 @@ use soroban_sdk::{contracterror, contracttype, Address, BytesN};
 pub enum AgreementType {
     Instant,
     Lock,
-    Adjustment, // to be built soon
-    FreeFlow,   // 🟢 Enabled for streaming and to be built soon
+    Adjustment,
+    FreeFlow,
 }
 
 #[contracttype]
@@ -32,19 +32,17 @@ pub enum YieldPolicy {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EscrowConfig {
     pub principal: i128,
-    // 🟢 NEW: The Dual-Fee Architecture Variables
     pub base_fee: i128,
     pub cancellation_fee: i128,
     pub asset: Address,
     pub sender: Address,
     pub platform_address: Address,
-    pub arbitrator: Address, // 🟢 NEW: The Bingtellar Admin Wallet
+    pub arbitrator: Address,
     pub defindex_address: Address,
     pub share_token_address: Address,
     pub platform_fee_bps: u32,
     pub reserve_ratio_bps: u32,
     pub claim_hash: BytesN<32>,
-    // 🟢 UPGRADES: Explicit routing type and optional timestamps
     pub agreement_type: AgreementType,
     pub claimable_at: Option<u64>,
     pub expiry_timestamp: Option<u64>,
@@ -65,8 +63,7 @@ pub struct EscrowState {
     pub arbitrator: Address,
     pub platform_fee_bps: u32,
     pub claim_hash: BytesN<32>,
-    pub created_at: u64, // We keep this as u64 because creation always happens
-    // 🟢 UPGRADES: Matching the Option types from Config
+    pub created_at: u64,
     pub claimable_at: Option<u64>,
     pub expiry_timestamp: Option<u64>,
     pub agreement_type: AgreementType,
@@ -94,4 +91,9 @@ pub enum Error {
     EscrowExpired = 10,
     InvalidAgreementConfiguration = 11,
     EscrowNotExpired = 12,
+    ArithmeticOverflow = 13,
+    SlippageExceeded = 14,
+    InvalidWasmHash = 15,
+    InvalidStrategy = 16,
+    NoPendingHandover = 17,
 }

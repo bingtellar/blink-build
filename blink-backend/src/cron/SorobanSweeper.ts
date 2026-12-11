@@ -5,24 +5,23 @@
 
 import crypto from 'crypto';
 import { db } from '../db';
-import { transactions, users, escrows, subAccounts } from '../schema'; 
+import { transactions, users, escrows, subAccounts } from '../schema';
 import { logger } from '../logger';
-import { eq, and, lt, sql } from 'drizzle-orm'; 
-import { rpc, scValToNative, TransactionBuilder, Keypair, Networks, Contract, nativeToScVal } from '@stellar/stellar-sdk';
+import { eq, and, lt, sql } from 'drizzle-orm';
+import { rpc, scValToNative, TransactionBuilder, Keypair, Contract, Address, Account, xdr } from '@stellar/stellar-sdk';
 import { EmailService } from '../services/EmailService';
 import { SorobanService } from '../services/SorobanService';
-import { NotificationService } from '../services/NotificationService'; // Ensure this is imported for alerts
+import { NotificationService } from '../services/NotificationService';
 import { sseService } from '../services/SSEService';
-
-const SERVER_URL = process.env.VITE_SOROBAN_RPC_URL || "https://soroban-testnet.stellar.org";
-const USDC_CONTRACT_ID = process.env.VITE_USDC_CONTRACT_ID || "CCRKWNDORTBX5XFCQIM7PZEH6AEBZSPYKAWOYL65DL3OYIXO65Y3UYGJ";
+import { NETWORK_PASSPHRASE, USDC_CONTRACT_ID, createSorobanServer } from '../config/stellar';
 
 export class SorobanSweeper {
     private server: rpc.Server;
     private isRunning: boolean = false;
+    private lastProcessedLedger: number | null = null;
 
     constructor() {
-        this.server = new rpc.Server(SERVER_URL);
+        this.server = createSorobanServer();
     }
 
     // ==========================================
@@ -31,28 +30,88 @@ export class SorobanSweeper {
     public async pollForDeposits() {
         if (this.isRunning) return; // Prevent overlapping 10-second polling cycles
         this.isRunning = true;
-        
+
+        let latestLedger = 0;
+
         try {
             const networkLatestLedgerRes = await this.server.getLatestLedger();
-            const latestLedger = networkLatestLedgerRes.sequence;
+            latestLedger = networkLatestLedgerRes.sequence;
 
-            const startLedger = Math.max(1, latestLedger - 50);
-
-            const response = await this.server.getEvents({
-                startLedger: startLedger,
-                filters: [{ type: "contract", contractIds: [USDC_CONTRACT_ID] }]
-            });
-
-            if (!response.events || response.events.length === 0) {
-                this.isRunning = false;
+            if (this.lastProcessedLedger !== null && latestLedger <= this.lastProcessedLedger) {
                 return;
             }
 
-            for (const event of response.events) {
-                await this.processEvent(event);
+            // Load registered user wallets once per cycle to avoid per-event Postgres lookups
+            const walletRows = await db
+                .select({ walletAddress: users.walletAddress })
+                .from(users);
+
+            const knownUserWallets = new Set(
+                walletRows
+                    .map((r) => r.walletAddress)
+                    .filter((w): w is string => Boolean(w))
+            );
+
+            if (knownUserWallets.size === 0) {
+                this.lastProcessedLedger = latestLedger;
+                return;
+            }
+
+            const startLedger = this.lastProcessedLedger !== null
+                ? Math.max(this.lastProcessedLedger + 1, latestLedger - 200)
+                : Math.max(1, latestLedger - 5);
+
+            const transferTopic = xdr.ScVal.scvSymbol("transfer").toXDR("base64");
+            const filters: rpc.Api.EventFilter[] = [
+                {
+                    type: "contract",
+                    contractIds: [USDC_CONTRACT_ID],
+                    topics: [
+                        [transferTopic, "*", "*", "*"],
+                        [transferTopic, "*", "*"]
+                    ]
+                }
+            ];
+
+            let cursor: string | undefined;
+            let pages = 0;
+            const PAGE_LIMIT = 200;
+            const MAX_PAGES = 15;
+            let highestSeenLedger = startLedger;
+
+            while (pages < MAX_PAGES) {
+                const response = await this.server.getEvents(
+                    cursor
+                        ? { cursor, filters, limit: PAGE_LIMIT }
+                        : { startLedger, filters, limit: PAGE_LIMIT }
+                );
+
+                const batch = response.events || [];
+                for (const event of batch) {
+                    if (event.ledger > highestSeenLedger) {
+                        highestSeenLedger = event.ledger;
+                    }
+                    await this.processEvent(event, knownUserWallets);
+                }
+
+                pages++;
+                if (batch.length < PAGE_LIMIT || !response.cursor) {
+                    this.lastProcessedLedger = latestLedger;
+                    break;
+                }
+
+                cursor = response.cursor;
+                this.lastProcessedLedger = highestSeenLedger > startLedger
+                    ? highestSeenLedger - 1
+                    : highestSeenLedger;
             }
 
         } catch (error: any) {
+            const errorStr = String(error?.message || error || "");
+            if (errorStr.includes("startLedger must be within the ledger range") && latestLedger > 0) {
+                this.lastProcessedLedger = Math.max(1, latestLedger - 50);
+                return;
+            }
             logger.error({ err: error.message || error }, "[Soroban Sweeper] RPC Node connection error during deposit polling.");
         } finally {
             this.isRunning = false;
@@ -70,9 +129,9 @@ export class SorobanSweeper {
                 .from(escrows)
                 .where(
                     and(
-                        eq(escrows.status, 'Active'), 
+                        eq(escrows.status, 'Active'),
                         eq(escrows.agreementType, 'Lock'),
-                        lt(escrows.claimableAfter, fourHoursFromNow) 
+                        lt(escrows.claimableAfter, fourHoursFromNow)
                     )
                 )
                 .limit(100); // 🛡️ OOM PROTECTION BATCHING
@@ -89,16 +148,16 @@ export class SorobanSweeper {
                     const maturedAt = new Date().toISOString();
 
                     await db.update(escrows)
-                        .set({ 
+                        .set({
                             status: 'Ready',
-                            timeline: sql`timeline || ${JSON.stringify([{ 
-                                state: "Ready", 
-                                timestamp: maturedAt, 
-                                metadata: { notes: "Yield harvested. Funds are fully liquid and ready for instant claim." } 
+                            timeline: sql`timeline || ${JSON.stringify([{
+                                state: "Ready",
+                                timestamp: maturedAt,
+                                metadata: { notes: "Yield harvested. Funds are fully liquid and ready for instant claim." }
                             }])}::jsonb`
                         })
                         .where(eq(escrows.id, vault.id));
-                        
+
                     logger.info(`[Maturity Crank] ✅ Vault ${vault.contractId} unwound successfully. DB Status updated to 'Ready'.`);
 
                 } catch (e: any) {
@@ -117,7 +176,6 @@ export class SorobanSweeper {
             logger.error({ err: error }, "[Maturity Crank] Critical Error in Harvester Engine");
         }
     }
-
 
     // ==========================================
     // 🏥 ESCROW DEPLOYMENT HEALER
@@ -147,37 +205,39 @@ export class SorobanSweeper {
                     const sweeperTime = new Date().toISOString();
 
                     let isOnChain = false;
-                    
+
                     const txRecord = await db.select().from(transactions).where(eq(transactions.reference, escrow.claimId)).limit(1);
-                    
+
                     if (txRecord.length > 0 && txRecord[0].txHash) {
                         try {
                             const txStatus = await this.server.getTransaction(txRecord[0].txHash);
                             if (txStatus.status === "SUCCESS") isOnChain = true;
-                        } catch (e) { isOnChain = false; }
+                        } catch {
+                            isOnChain = false;
+                        }
                     }
 
                     if (isOnChain) {
                         await db.transaction(async (tx) => {
                             await tx.update(escrows)
-                                .set({ 
+                                .set({
                                     status: 'Active',
                                     timeline: sql`timeline || ${JSON.stringify([{ state: "Active", timestamp: sweeperTime, metadata: { notes: "Recovered by Sweeper: Confirmed on-chain" } }])}::jsonb`
                                 })
                                 .where(eq(escrows.id, escrow.id));
-                            
+
                             await tx.update(transactions)
                                 .set({ status: 'completed' })
                                 .where(eq(transactions.reference, escrow.claimId));
                         });
                         logger.info(`[Soroban Sweeper] 🏥 Healed escrow ${escrow.claimId} -> Active`);
-                        
+
                     } else {
                         const refundAmountNum = parseFloat(refundAmount as string || "0");
-                        
+
                         await db.transaction(async (tx) => {
                             await tx.update(escrows)
-                                .set({ 
+                                .set({
                                     status: 'Failed',
                                     timeline: sql`timeline || ${JSON.stringify([{ state: "Failed", timestamp: sweeperTime, metadata: { notes: "Sweeper timeout: Deemed failed, funds securely refunded" } }])}::jsonb`
                                 })
@@ -217,14 +277,13 @@ export class SorobanSweeper {
         }
     }
 
-
     // ==========================================
     // 🔓 STALLED WITHDRAWAL HEALER
     // ==========================================
     public async reconcileStuckWithdrawals() {
         try {
             const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
-            
+
             const stuckWithdrawals = await db.select()
                 .from(escrows)
                 .where(
@@ -242,40 +301,67 @@ export class SorobanSweeper {
             for (const escrow of stuckWithdrawals) {
                 try {
                     let isVaultEmpty = false;
-                    
-                    if (escrow.contractId && escrow.contractId.startsWith("C")) {
+
+                    if (escrow.contractId && escrow.contractId.startsWith("C") && !escrow.contractId.includes("MOCK")) {
                         try {
-                            const adminKey = Keypair.fromSecret(process.env.TREASURY_SECRET || process.env.PLATFORM_FUNDING_SECRET!);
-                            const account = await this.server.getAccount(adminKey.publicKey());
+                            const secret = process.env.SPONSOR_SECRET_KEY || process.env.TREASURY_SECRET || process.env.PLATFORM_FUNDING_SECRET;
+                            const simPublicKey = secret
+                                ? Keypair.fromSecret(secret).publicKey()
+                                : "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+                            const simAccount = new Account(simPublicKey, "0");
                             const usdc = new Contract(USDC_CONTRACT_ID);
 
-                            const tx = new TransactionBuilder(account, { fee: "100000", networkPassphrase: process.env.NODE_ENV === "production" ? Networks.PUBLIC : Networks.TESTNET })
-                                .addOperation(usdc.call("balance", nativeToScVal(escrow.contractId, { type: "address" })))
-                                .setTimeout(30).build();
+                            const usdcTx = new TransactionBuilder(simAccount, { fee: "100", networkPassphrase: NETWORK_PASSPHRASE })
+                                .addOperation(usdc.call("balance", Address.fromString(escrow.contractId).toScVal()))
+                                .setTimeout(30)
+                                .build();
 
-                            const simResult = await this.server.simulateTransaction(tx);
-                            if (rpc.Api.isSimulationSuccess(simResult)) {
-                                const rawBalance = Number(scValToNative(simResult.result!.retval));
-                                if (rawBalance === 0) isVaultEmpty = true;
+                            const simResult = await this.server.simulateTransaction(usdcTx);
+                            if (!rpc.Api.isSimulationSuccess(simResult) || !simResult.result) {
+                                logger.warn(`[Soroban Sweeper] USDC balance simulation failed for ${escrow.contractId}. Skipping...`);
+                                continue;
                             }
-                        } catch (e) {
+
+                            const rawUsdcBalance = BigInt(scValToNative(simResult.result.retval));
+                            let rawShareBalance = BigInt(0);
+
+                            const defindexAddr = process.env.DEFINDEX_VAULT_ADDRESS;
+                            if (defindexAddr) {
+                                const defindexVault = new Contract(defindexAddr);
+                                const shareTx = new TransactionBuilder(simAccount, { fee: "100", networkPassphrase: NETWORK_PASSPHRASE })
+                                    .addOperation(defindexVault.call("balance", Address.fromString(escrow.contractId).toScVal()))
+                                    .setTimeout(30)
+                                    .build();
+
+                                const shareSim = await this.server.simulateTransaction(shareTx);
+                                if (!rpc.Api.isSimulationSuccess(shareSim) || !shareSim.result) {
+                                    logger.warn(`[Soroban Sweeper] DeFindex share simulation failed for ${escrow.contractId}. Skipping...`);
+                                    continue;
+                                }
+                                rawShareBalance = BigInt(scValToNative(shareSim.result.retval));
+                            }
+
+                            if (rawUsdcBalance === BigInt(0) && rawShareBalance === BigInt(0)) {
+                                isVaultEmpty = true;
+                            }
+                        } catch {
                             logger.warn(`[Soroban Sweeper] Could not verify vault balance for ${escrow.contractId}. Skipping...`);
-                            continue; 
+                            continue;
                         }
                     }
 
                     if (isVaultEmpty) {
                         const payoutAmount = parseFloat(escrow.amountLocked as string || "0");
                         const sweeperTime = new Date().toISOString();
-                        
+
                         await db.transaction(async (tx) => {
                             await tx.update(escrows)
-                                .set({ 
+                                .set({
                                     status: 'claim_completed',
                                     timeline: sql`timeline || ${JSON.stringify([{ state: "claim_completed", timestamp: sweeperTime, metadata: { notes: "Recovered by Sweeper: Withdrawal confirmed on-chain" } }])}::jsonb`
                                 })
                                 .where(eq(escrows.id, escrow.id));
-                                
+
                             await tx.update(transactions)
                                 .set({ status: 'completed' })
                                 .where(eq(transactions.reference, escrow.claimId));
@@ -304,8 +390,8 @@ export class SorobanSweeper {
                         logger.info(`[Soroban Sweeper] 🏥 Healed stuck withdrawal ${escrow.claimId} -> claim_completed (Ledger Synced)`);
                     } else {
                         await db.update(escrows)
-                            .set({ 
-                                status: 'Active', 
+                            .set({
+                                status: 'Active',
                                 lockedAt: null as any,
                                 timeline: sql`timeline || ${JSON.stringify([{ state: "Active", timestamp: new Date().toISOString(), metadata: { notes: "Sweeper unlocked stalled withdrawal attempt. Ready to retry." } }])}::jsonb`
                             })
@@ -323,12 +409,12 @@ export class SorobanSweeper {
 
     // ==========================================
     // 🛡️ DIRECT TRANSACTION HEALER (Server Crash Recovery)
-    // NEW FIX: Heals withdrawals that crashed the server before the DB committed
+    // Heals withdrawals that crashed the server before the DB committed
     // ==========================================
     public async reconcileStuckTransactions() {
         try {
             const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000);
-            
+
             const stuckTxs = await db.select()
                 .from(transactions)
                 .where(
@@ -349,7 +435,9 @@ export class SorobanSweeper {
                         try {
                             const txStatus = await this.server.getTransaction(tx.txHash);
                             if (txStatus.status === "SUCCESS") isOnChain = true;
-                        } catch (e) { isOnChain = false; }
+                        } catch {
+                            isOnChain = false;
+                        }
                     }
 
                     if (!isOnChain) {
@@ -357,7 +445,6 @@ export class SorobanSweeper {
                         const refundAmountNum = parseFloat(tx.amount || "0");
                         await db.transaction(async (txDB) => {
                             await txDB.update(transactions).set({ status: 'failed', description: 'Server timeout before broadcast. Refunded.' }).where(eq(transactions.id, tx.id));
-                            // 🛡️ STRICT NUMERIC ROLLBACK FIX
                             await txDB.update(users).set({ balance: sql`CAST(${users.balance} AS NUMERIC) + ${refundAmountNum}` }).where(eq(users.id, tx.userId));
                         });
                         logger.info(`[Soroban Sweeper] ♻️ Auto-refunded ${refundAmountNum} USDC for crashed transaction ${tx.reference}`);
@@ -365,11 +452,10 @@ export class SorobanSweeper {
                         // 🛑 Danger: Network accepted it, but Fiat API status is unknown (Schrödinger's State). Freeze it.
                         await db.update(transactions).set({ status: 'locked', trackingState: 'manual_intervention_required' }).where(eq(transactions.id, tx.id));
                         logger.warn(`[Soroban Sweeper] 🛑 Froze orphaned transaction ${tx.reference}. Alerted Admin.`);
-                        
-                        // Alert Admin if NotificationService is available
+
                         try {
                             await NotificationService.alertAdmin('fiat_alert', 'CRITICAL: Orphaned Withdrawal', `Tx ${tx.reference} executed on-chain but dropped locally. Requires manual reconciliation!`);
-                        } catch(e) {}
+                        } catch {}
                     }
                 } catch (innerErr) {
                     logger.error({ err: innerErr }, `[Soroban Sweeper] Failed to reconcile transaction ${tx.reference}`);
@@ -380,11 +466,10 @@ export class SorobanSweeper {
         }
     }
 
-
     // ==========================================
     // BLOCKCHAIN DEPOSIT SWEEPER (Listener)
     // ==========================================
-    private async processEvent(event: rpc.Api.EventResponse) {
+    private async processEvent(event: rpc.Api.EventResponse, knownUserWallets: Set<string>) {
         try {
             const topics = event.topic;
             if (!topics || topics.length < 3) return;
@@ -394,31 +479,44 @@ export class SorobanSweeper {
 
             const fromAddress = scValToNative(topics[1]);
             const toAddress = scValToNative(topics[2]);
-            const stroopsAmount = scValToNative(event.value);
-            const parsedAmount = Number(stroopsAmount) / 10000000;
 
-            if (isNaN(parsedAmount) || parsedAmount <= 0) return;
+            // 1. In-memory check first: 0 Postgres queries for unrelated Mainnet transfers
+            if (typeof toAddress !== "string" || !knownUserWallets.has(toAddress)) return;
 
-            const isInternalVault = await db.select().from(escrows).where(eq(escrows.contractId, fromAddress)).limit(1);
-            if (isInternalVault.length > 0) return; 
+            // 2. Skip protocol treasury transfers (already credited by WebhookController / FiatController)
+            if (process.env.TREASURY_ADDRESS && fromAddress === process.env.TREASURY_ADDRESS) return;
+
+            // 3. Support both plain i128 and Protocol 23 muxed { amount, to_muxed_id } payloads
+            const rawValue: any = scValToNative(event.value);
+            const stroopsAmount = rawValue && typeof rawValue === "object" && "amount" in rawValue
+                ? rawValue.amount
+                : rawValue;
+            const parsedAmount = Number(stroopsAmount) / 10_000_000;
+
+            if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) return;
+
+            // 4. Only query escrows when sender is a Soroban contract (C...)
+            if (typeof fromAddress === "string" && fromAddress.startsWith("C")) {
+                const isInternalVault = await db.select().from(escrows).where(eq(escrows.contractId, fromAddress)).limit(1);
+                if (isInternalVault.length > 0) return;
+            }
 
             try {
                 const userRecord = await db.select().from(users).where(eq(users.walletAddress, toAddress)).limit(1);
-                if (userRecord.length === 0) return; 
+                if (userRecord.length === 0) return;
                 const user = userRecord[0];
 
                 const existingTx = await db.select().from(transactions).where(eq(transactions.txHash, event.txHash)).limit(1);
-                if (existingTx.length > 0) return; 
+                if (existingTx.length > 0) return;
 
                 logger.info(`[Soroban Sweeper] Valid USDC transfer found! Hash: ${event.txHash}. Crediting $${parsedAmount} to User: ${user.id}`);
 
-                const uniqueReference = `ONCHAIN-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+                const uniqueReference = event.id
+                    ? `ONCHAIN-${event.id}`
+                    : `ONCHAIN-${event.txHash || crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
-                // Variable to hold the absolute truth from the database
-                let absoluteNewBalance: string | null = null; 
-
-                await db.transaction(async (txDB) => {
-                    await txDB.insert(transactions).values({
+                const creditResult = await db.transaction(async (txDB) => {
+                    const insertedTx = await txDB.insert(transactions).values({
                         userId: user.id,
                         type: "deposit",
                         amount: parsedAmount.toString(),
@@ -436,21 +534,29 @@ export class SorobanSweeper {
                             ledgerSequence: event.ledger,
                             closedAt: event.ledgerClosedAt
                         })
-                    });
+                    })
+                        .onConflictDoNothing({ target: transactions.reference })
+                        .returning();
+
+                    if (insertedTx.length === 0) {
+                        return { wasInserted: false as const, absoluteNewBalance: null as string | null };
+                    }
 
                     // 🛡️ ATOMIC DEPOSIT FIX: Execute addition and RETURN the absolute new balance
                     const [updatedUser] = await txDB.update(users)
                         .set({ balance: sql`CAST(${users.balance} AS NUMERIC) + ${parsedAmount}` })
                         .where(eq(users.id, user.id))
                         .returning();
-                        
-                    absoluteNewBalance = updatedUser.balance; // CAPTURE IT
+
+                    return { wasInserted: true as const, absoluteNewBalance: updatedUser.balance };
                 });
+
+                if (!creditResult.wasInserted) return;
 
                 logger.info(`[Soroban Sweeper] Successfully credited vault state for User ${user.id} with $${parsedAmount} USDC.`);
 
                 if (user.email) {
-                    const transactionDate = new Date().toLocaleString('en-US', { 
+                    const transactionDate = new Date().toLocaleString('en-US', {
                         timeZone: user.timezone || 'UTC', month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short'
                     });
 
@@ -458,7 +564,7 @@ export class SorobanSweeper {
                         user.email,
                         `${parsedAmount} USDC`,
                         uniqueReference,
-                        transactionDate 
+                        transactionDate
                     ).then(() => {
                         logger.info(`[Soroban Sweeper] Deposit confirmation email sent to ${user.email}`);
                     }).catch((emailErr) => {
@@ -466,13 +572,13 @@ export class SorobanSweeper {
                     });
                 }
 
-                // THE MISSING LINK: Broadcast the payload to the frontend WebSocket!
+                // Broadcast absolute balance state to frontend SSE stream
                 sseService.emitToUser(user.id, 'DEPOSIT_COMPLETED', {
                     status: 'completed',
                     amount: parsedAmount.toString(),
                     fiatAmount: parsedAmount.toString(),
                     accountId: user.id,
-                    newBalance: absoluteNewBalance, // THE ABSOLUTE STATE FIX
+                    newBalance: creditResult.absoluteNewBalance,
                     transaction: {
                         id: uniqueReference,
                         reference: uniqueReference,
@@ -483,9 +589,9 @@ export class SorobanSweeper {
                     }
                 });
 
-            } catch (dbError: any) {
+            } catch {
                 logger.warn(`[Soroban Sweeper] Database timeout/cold-start while processing hash ${event.txHash}. Will retry next cycle.`);
-                return; 
+                return;
             }
 
         } catch (parseError: any) {

@@ -3,6 +3,7 @@ import { X, Copy, Receipt, Loader2, RefreshCw, Pencil, ExternalLink } from "luci
 import { ModalProps, parseTransactionData, CurrencyIcon, DetailRow, generateReceiptPDF } from "./TransactionUtils";
 import { useStore } from "../../../store/useStore"; 
 import { api } from "../../../lib/api";
+import { IS_MAINNET } from "../../../config/stellar";
 
 export const WithdrawalTransactionModal = ({ isOpen, onClose, transaction, onRepeatTransaction }: ModalProps & { onRepeatTransaction?: (tx: any) => void }) => {
   const transactions = useStore((state) => state.transactions) as any[];
@@ -21,7 +22,7 @@ export const WithdrawalTransactionModal = ({ isOpen, onClose, transaction, onRep
 
     if (!safeHash || safeHash.startsWith("CW-") || safeHash.length < 32) return null;
 
-    const isTestnet = import.meta.env.MODE === "development" || import.meta.env.VITE_STELLAR_NETWORK === "testnet" || import.meta.env.VITE_NETWORK_ENVIRONMENT === "testnet";
+    const isTestnet = !IS_MAINNET;
     const isStellarHash = /^[0-9a-fA-F]{64}$/.test(safeHash) && !safeHash.startsWith("0x");
 
     if (net.includes("stellar") || net.includes("soroban") || isStellarHash) {

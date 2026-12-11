@@ -1,0 +1,40 @@
+# --- Environment & Secrets (CRITICAL) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.secret
+.stellar/identity/
+
+# --- Rust & Soroban Build Artifacts ---
+/target/
+**/target/
+*.wasm
+*.wasm.gz
+**/*.rs.bk
+*.pdb
+.soroban/
+
+# --- Node / Deployment Script Artifacts ---
+node_modules/
+dist/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# --- Audit Bundles & Temp Files ---
+*.tmp
+*.bak
+*AUDIT*.txt
+PHASE*.txt
+
+# --- macOS & Editor Metadata ---
+.DS_Store
+.AppleDouble
+.LSOverride
+.vscode/
+.idea/
+*.swp
+*.swo

@@ -3,10 +3,8 @@ import { X, ChevronRight, Landmark, Smartphone, Wallet, Copy, Check } from "luci
 import { BankWithdrawal } from "./Withdrawal/BankWithdrawal";
 import { MobileMoneyWithdrawal } from "./Withdrawal/MobileMoneyWithdrawal";
 import { CryptoWithdrawal } from "./Withdrawal/CryptoWithdrawal";
-import { useStore } from "../../store/useStore"; 
-
-// 🌐 ENVIRONMENT-AWARE API ROUTING
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:3001/api";
+import { useStore } from "../../store/useStore";
+import { API_BASE, IS_MAINNET } from "../../config/stellar";
 
 export interface WithdrawalSuccessData {
   method: "bank" | "mobile" | "usdc";
@@ -44,8 +42,8 @@ const getExplorerUrl = (network?: string, hash?: string) => {
     return null; // Signals the UI to hide the explorer button
   }
 
-  // 🛡️ GUARD 2: Environment Awareness (Auto-switches based on your local/prod env)
-  const isTestnet = import.meta.env.MODE === "development" || import.meta.env.VITE_STELLAR_NETWORK === "testnet";
+  // 🛡️ GUARD 2: Environment Awareness (Single source of truth from config/stellar)
+  const isTestnet = !IS_MAINNET;
 
   // 🛡️ GUARD 3: The Cross-Chain 2-Hop Check
   // If the backend returns a 64-char hex with no '0x', it is the Soroban origin transaction, NOT the EVM destination.

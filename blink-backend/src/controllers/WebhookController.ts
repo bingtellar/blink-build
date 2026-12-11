@@ -16,7 +16,7 @@ export const WebhookController = {
 
     handleWebhook: async (req: Request, res: Response) => {
         try {
-            const signatureHeader = req.headers['x-bingtellar-signature'] as string;
+            const signatureHeader = req.headers['x-basecor-signature'] as string;
             const webhookSecret = process.env.BINGTELLAR_WEBHOOK_SECRET;
 
             logger.info(`[Webhook] 📥 Incoming Request to /webhook/bingtellar...`);
@@ -328,38 +328,95 @@ export const WebhookController = {
                 normalizedEvent === 'payin.completed' ||
                 normalizedEvent === 'onramp.completed'
             ) {
-                const { rpcUrl, networkPassphrase, nativeTokenId } = getStellarConfig();
-                const TREASURY_SECRET = process.env.PLATFORM_FUNDING_SECRET;
-            
-                let sendHash = null;
-                if (user?.walletAddress && TREASURY_SECRET) {
-                    const amountInStroops = BigInt(Math.floor(Number(tx.amount) * 10000000));
-                    const server = new rpc.Server(rpcUrl);
-                    const adminKeypair = Keypair.fromSecret(TREASURY_SECRET);
-                    const tokenContract = new Contract(nativeTokenId);
-                    const adminAccount = await server.getAccount(adminKeypair.publicKey());
-
-                    const contractTx = new TransactionBuilder(adminAccount, { fee: "1000", networkPassphrase })
-                        .addOperation(tokenContract.call("mint", new Address(user.walletAddress).toScVal(), nativeToScVal(amountInStroops, { type: 'i128' })))
-                        .setTimeout(30).build();
-
-                    contractTx.sign(adminKeypair);
-                    const sendResponse = await server.sendTransaction(contractTx);
-                    sendHash = sendResponse.hash;
+                // 🛡️ IDEMPOTENCY GUARD: Never settle or credit an already-completed deposit
+                if (tx.status === 'completed' || tx.trackingState === 'credited') {
+                    return res.status(200).json({ received: true, alreadySettled: true });
                 }
 
-                await db.transaction(async (txDB) => {
-                    await txDB.update(users)
-                        .set({ balance: sql`${users.balance} + ${Number(tx.amount)}` })
-                        .where(eq(users.id, tx.userId));
+                const { rpcUrl, networkPassphrase, nativeTokenId } = getStellarConfig();
+                const TREASURY_SECRET = process.env.TREASURY_SECRET;
+                if (!user?.walletAddress || !TREASURY_SECRET) {
+                    throw new Error("On-ramp settlement aborted: missing user walletAddress or TREASURY_SECRET.");
+                }
 
-                    await txDB.update(transactions)
+                const amountNum = Number(tx.amount);
+                if (!Number.isFinite(amountNum) || amountNum <= 0) {
+                    throw new Error(`Invalid deposit amount for tx ${tx.id}: ${tx.amount}`);
+                }
+
+                const amountInStroops = BigInt(Math.round(amountNum * 10_000_000));
+                const server = new rpc.Server(rpcUrl);
+                const treasuryKeypair = Keypair.fromSecret(TREASURY_SECRET);
+                const tokenContract = new Contract(nativeTokenId);
+                const treasuryAccount = await server.getAccount(treasuryKeypair.publicKey());
+
+                // ⚡ MAINNET SAC TRANSFER (replaces Testnet-only "mint")
+                const contractTx = new TransactionBuilder(treasuryAccount, {
+                    fee: "100000",
+                    networkPassphrase
+                })
+                    .addOperation(
+                        tokenContract.call(
+                            "transfer",
+                            new Address(treasuryKeypair.publicKey()).toScVal(),
+                            new Address(user.walletAddress).toScVal(),
+                            nativeToScVal(amountInStroops, { type: 'i128' })
+                        )
+                    )
+                    .setTimeout(30)
+                    .build();
+
+                // 1. Simulate & attach Soroban resource footprint
+                const simulatedTx = await server.simulateTransaction(contractTx);
+                if (!rpc.Api.isSimulationSuccess(simulatedTx)) {
+                    throw new Error(`Mainnet USDC transfer simulation failed: ${JSON.stringify(simulatedTx)}`);
+                }
+
+                const assembledTx = rpc.assembleTransaction(contractTx, simulatedTx).build();
+                assembledTx.sign(treasuryKeypair);
+
+                // 2. Submit & verify acceptance
+                const sendResponse = await server.sendTransaction(assembledTx);
+                if (String(sendResponse.status) === 'ERROR') {
+                    throw new Error(`Mainnet USDC transfer rejected: ${JSON.stringify(sendResponse.errorResult)}`);
+                }
+
+                // 3. Poll until ledger finality BEFORE crediting Postgres
+                const sendHash = sendResponse.hash;
+                let confirmed = false;
+                for (let attempt = 0; attempt < 20; attempt++) {
+                    const txResult = await server.getTransaction(sendHash);
+                    const state = String(txResult.status);
+                    if (state === 'SUCCESS') {
+                        confirmed = true;
+                        break;
+                    }
+                    if (state === 'FAILED') {
+                        throw new Error(`Mainnet USDC transfer failed on-chain: ${sendHash}`);
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 1500));
+                }
+
+                if (!confirmed) {
+                    throw new Error(`Mainnet USDC transfer timed out awaiting finality: ${sendHash}`);
+                }
+
+                // 4. Atomically mark settled & credit balance ONLY after on-chain SUCCESS
+                await db.transaction(async (txDB) => {
+                    const updated = await txDB.update(transactions)
                         .set({
                             status: 'completed',
                             trackingState: 'credited',
-                            ...(sendHash && { txHash: sendHash })
+                            txHash: sendHash
                         })
-                        .where(eq(transactions.id, tx.id));
+                        .where(eq(transactions.id, tx.id))
+                        .returning({ id: transactions.id });
+
+                    if (updated.length > 0) {
+                        await txDB.update(users)
+                            .set({ balance: sql`${users.balance} + ${amountNum}` })
+                            .where(eq(users.id, tx.userId));
+                    }
                 });
 
                 sseService.emitToUser(tx.userId, 'TRANSACTION_SETTLED', {

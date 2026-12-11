@@ -25,7 +25,6 @@ export const AdminDeFindex = ({ totalEscrowTvl, computedYield, yieldChartData }:
 
     // Dynamic APY Calculation (Base 4.2% + actual performance)
     const currentGrossApy = totalActiveTvl > 0 ? 4.2 + ((totalYieldGenerated / totalActiveTvl) * 100) : 0;
-    const currentNetApy = currentGrossApy * 0.90; // 10% platform fee deduction
 
     const allocationData = [
         { name: 'Active DeFindex Deployment', value: totalActiveTvl * 0.9, color: '#10b981' }, 

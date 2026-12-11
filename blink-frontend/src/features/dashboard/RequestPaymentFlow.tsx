@@ -1,19 +1,16 @@
-import { useState, useEffect, ReactElement } from "react";
-import { 
-  ChevronLeft, 
-  ArrowUpRight, 
+import { useState, ReactElement } from "react";
+import {
+  ChevronLeft,
+  ArrowUpRight,
   Check,
   Loader2,
   ScanLine,
   ChevronDown
 } from "lucide-react";
-import { TransactionData } from "./MainDashboard";
 import { api } from "../../lib/api";
-import { useStore } from "../../store/useStore";
 
 type Step = "SETUP" | "SUCCESS";
 
-// 🌟 CLEANUP: All prop-drilling removed!
 interface RequestPaymentFlowProps {
   onClose: () => void;
 }
@@ -31,15 +28,11 @@ const getCurrencyDetails = (curr: string) => {
 export const RequestPaymentFlow = ({
   onClose
 }: RequestPaymentFlowProps): ReactElement => {
-  
-  // 🌟 ZUSTAND: Pull active account for context
-  const activeAccount = useStore((state) => state.activeAccount);
-
   const [step, setStep] = useState<Step>("SETUP");
   const [isLoading, setIsLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [toast, setToast] = useState({ show: false, message: "" });
-  
+
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
   const [currency, setCurrency] = useState("USDC");
@@ -50,10 +43,10 @@ export const RequestPaymentFlow = ({
   // 🌟 DYNAMIC PAYMENT LINK: Uses the exact Postgres reference
   const paymentLink = `${window.location.origin}/pay?pay_req=${generatedRef}`;
   
-  const triggerToast = (msg: string) => {
-    setToast({ show: true, message: msg });
-    setTimeout(() => setToast({ show: false, message: "" }), 4000);
-  };
+  //const triggerToast = (msg: string) => {
+    //setToast({ show: true, message: msg });
+    // setTimeout(() => setToast({ show: false, message: "" }), 4000);
+  // };
 
   const handleAmountChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     let rawValue = e.target.value.replace(/,/g, '');

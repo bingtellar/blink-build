@@ -6,25 +6,30 @@ import { UserProfile } from "./UserProfile";
 import { Settings } from "./Settings";
 import { Payments } from "./Payments";
 import { RecipientsAddressbook } from "./RecipientsAddressbook";
-import { Accounts } from "./Accounts"; 
+import { Accounts } from "./Accounts";
 import { CreateAccountModal } from "./CreateAccountModal";
 import { WithdrawalFlow } from "./WithdrawalFlow";
 import { SendMoneyToEmail } from "./SendMoneyToEmail";
 import { TransactionHistory } from "./TransactionHistory";
-import { DepositFlow } from "./Deposit/DepositFlow"; 
+import { DepositFlow } from "./Deposit/DepositFlow";
 import { PayRequestFlow } from "./PayRequestFlow";
-import { AccountSetupFlow } from "./AccountSetupFlow"; 
+import { AccountSetupFlow } from "./AccountSetupFlow";
 import { Radar } from "./Radar";
-import { RadarCopilot } from "./RadarCopilot"; 
+import { RadarCopilot } from "./RadarCopilot";
 import { SupportTicketModal } from "../../components/modals/SupportTicketModal";
 import { useIdleTimeout } from "../../hooks/useIdleTimeout";
 
-import { useStore } from "../../store/useStore"; 
+import { useStore } from "../../store/useStore";
 import { useDashboardSync } from "../../hooks/useDashboardSync";
-import { useLiveVault } from "../../hooks/useLiveVault"; 
-// import { useSorobanBalance } from "../../hooks/useSorobanBalance"; 
-import { Horizon, Keypair, Asset, TransactionBuilder, Networks, Operation } from "@stellar/stellar-sdk";
-import { LocalCryptoUtil } from "../../utils/LocalCryptoUtil"; 
+import { useLiveVault } from "../../hooks/useLiveVault";
+import { Keypair, TransactionBuilder, Operation } from "@stellar/stellar-sdk";
+import {
+  NETWORK_PASSPHRASE,
+  createHorizonServer,
+  getDynamicHorizonFee,
+  getUsdcAsset,
+} from "../../config/stellar";
+import { LocalCryptoUtil } from "../../utils/LocalCryptoUtil";
 import { api } from "../../lib/api";
 
 import {
@@ -36,9 +41,9 @@ import {
   CheckCircle2,
   MessageSquareMore,
   X,
-  PanelRight, 
-  Layers,     
-  Maximize2   
+  PanelRight,
+  Layers,
+  Maximize2
 } from "lucide-react";
 
 interface MainDashboardProps {
@@ -68,20 +73,20 @@ export interface AccountData {
   walletAddress?: string;
   kycStatus?: string;
   encryptedWalletKey?: string;
-  services?: string[]; 
-  balances?: LiquidityMatrix; 
-  subAccounts?: any[];        
+  services?: string[];
+  balances?: LiquidityMatrix;
+  subAccounts?: any[];
 }
 
 export interface TransactionData {
   id: string;
   accountId: string;
-  type: "deposit" | "withdrawal" | "payment" | "transfer" | "request" | "bulk_payment"; 
+  type: "deposit" | "withdrawal" | "payment" | "transfer" | "request" | "bulk_payment";
   amount: number;
   date: string;
-  status: string; 
+  status: string;
   description: string;
-  trackingState?: string; 
+  trackingState?: string;
   reference?: string;
   network?: string;
   fiatAmount?: number;
@@ -93,29 +98,43 @@ export interface TransactionData {
   memo?: string;
   recipientEmail?: string;
   recipients?: string[];
-  role?: "creator" | "payer"; 
+  role?: "creator" | "payer";
   amountDisbursed?: number;
   completedCount?: number;
   cancelledCount?: number;
   totalCount?: number;
 }
 
-const SparklineChart = ({ data }: { data: { amount: number, date: string }[] }) => {
+const escapeHtml = (value: unknown): string =>
+  String(value ?? "")
+    .replace(/&/g, "&" + "amp;")
+    .replace(/</g, "&" + "lt;")
+    .replace(/>/g, "&" + "gt;")
+    .replace(/"/g, "&" + "quot;")
+    .replace(/'/g, "&" + "#39;");
+
+const escapeCsvCell = (value: unknown): string => {
+  const str = String(value ?? "");
+  const safe = /^[=+\-@]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
+
+const SparklineChart = ({ data }: { data: { amount: number; date: string }[] }) => {
   const svgRef = useRef<SVGSVGElement>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
 
   const width = 1000;
   const height = 120;
-  const paddingY = 12; 
+  const paddingY = 12;
   const usableHeight = height - paddingY * 2;
-  
+
   const min = Math.min(...data.map(d => d.amount));
   const max = Math.max(...data.map(d => d.amount));
   const range = max - min || 1;
 
   const points = data.map((val, i) => {
     const x = (i / (data.length - 1)) * width;
-    const y = height - paddingY - ((val.amount - min) / range) * usableHeight; 
+    const y = height - paddingY - ((val.amount - min) / range) * usableHeight;
     return [x, y];
   });
 
@@ -133,7 +152,7 @@ const SparklineChart = ({ data }: { data: { amount: number, date: string }[] }) 
   };
 
   return (
-    <div 
+    <div
       className="relative w-full h-full cursor-crosshair group"
       onMouseMove={handlePointerMove}
       onMouseLeave={() => setHoverIndex(null)}
@@ -148,37 +167,37 @@ const SparklineChart = ({ data }: { data: { amount: number, date: string }[] }) 
           </linearGradient>
         </defs>
         <path d={areaData} fill="url(#chartGradient)" className="transition-all duration-700 ease-in-out" />
-        <path 
-          d={pathData} 
-          fill="none" 
-          stroke="#34A853" 
-          strokeWidth="2" 
-          vectorEffect="non-scaling-stroke" 
-          strokeLinejoin="round" 
-          strokeLinecap="round" 
+        <path
+          d={pathData}
+          fill="none"
+          stroke="#34A853"
+          strokeWidth="2"
+          vectorEffect="non-scaling-stroke"
+          strokeLinejoin="round"
+          strokeLinecap="round"
           className="transition-all duration-700 ease-in-out"
         />
-        
+
         {hoverIndex !== null && points[hoverIndex] && (
           <g>
-            <line 
-              x1={points[hoverIndex][0]} 
-              y1={0} 
-              x2={points[hoverIndex][0]} 
-              y2={height} 
-              stroke="#34A853" 
-              strokeWidth="1" 
-              strokeDasharray="4 4" 
+            <line
+              x1={points[hoverIndex][0]}
+              y1={0}
+              x2={points[hoverIndex][0]}
+              y2={height}
+              stroke="#34A853"
+              strokeWidth="1"
+              strokeDasharray="4 4"
               vectorEffect="non-scaling-stroke"
               opacity="0.6"
             />
-            <circle 
-              cx={points[hoverIndex][0]} 
-              cy={points[hoverIndex][1]} 
-              r="4" 
-              fill="#fff" 
-              stroke="#34A853" 
-              strokeWidth="2" 
+            <circle
+              cx={points[hoverIndex][0]}
+              cy={points[hoverIndex][1]}
+              r="4"
+              fill="#fff"
+              stroke="#34A853"
+              strokeWidth="2"
               vectorEffect="non-scaling-stroke"
               className="shadow-sm"
             />
@@ -189,9 +208,9 @@ const SparklineChart = ({ data }: { data: { amount: number, date: string }[] }) 
       {hoverIndex !== null && data[hoverIndex] && (() => {
         const ratio = points.length > 1 ? hoverIndex / (points.length - 1) : 0;
         const leftPercent = ratio * 100;
-        
+
         return (
-          <div 
+          <div
             className="absolute top-0 pointer-events-none transition-all duration-75 z-50"
             style={{ left: `${leftPercent}%`, transform: `translate(-${leftPercent}%, -110%)` }}
           >
@@ -200,10 +219,10 @@ const SparklineChart = ({ data }: { data: { amount: number, date: string }[] }) 
                 ${data[hoverIndex].amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
               <span className="text-[#A3A3A3] text-[9px] font-medium">
-                {new Date(data[hoverIndex].date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) }
+                {new Date(data[hoverIndex].date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })}
               </span>
-              <div 
-                className="absolute -bottom-1 w-2 h-2 bg-[#1A1A1A] rotate-45 rounded-[1px]" 
+              <div
+                className="absolute -bottom-1 w-2 h-2 bg-[#1A1A1A] rotate-45 rounded-[1px]"
                 style={{ left: `clamp(10px, ${leftPercent}%, calc(100% - 10px))`, transform: 'translateX(-50%)' }}
               />
             </div>
@@ -218,11 +237,11 @@ const SparklineChart = ({ data }: { data: { amount: number, date: string }[] }) 
 // 🌟 THE UNIVERSAL STATE TAXONOMY
 // =========================================================================
 const getMacroState = (status: string) => {
-    const s = String(status || "").toLowerCase();
-    if (["claim_completed", "completed", "successful", "claimed", "paid", "settled"].includes(s)) return 'COMPLETED';
-    if (["failed", "rejected", "expired", "cancelled", "claim_canceled"].includes(s)) return 'FAILED';
-    if (["pending", "processing", "in_escrow", "claiming", "active", "ready", "deploying"].includes(s)) return 'IN_PROGRESS';
-    return 'OTHER';
+  const s = String(status || "").toLowerCase();
+  if (["claim_completed", "completed", "successful", "claimed", "paid", "settled"].includes(s)) return 'COMPLETED';
+  if (["failed", "rejected", "expired", "cancelled", "claim_canceled"].includes(s)) return 'FAILED';
+  if (["pending", "processing", "in_escrow", "claiming", "active", "ready", "deploying"].includes(s)) return 'IN_PROGRESS';
+  return 'OTHER';
 };
 
 export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
@@ -234,34 +253,30 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
 
   const accounts = useStore((state) => state.accounts) as any[];
   const setAccounts = useStore((state) => state.setAccounts) as any;
-  
+
   const activeAccount = useStore((state) => state.activeAccount) as any;
   const setActiveAccount = useStore((state) => state.setActiveAccount) as any;
-  
+
   const { balances, hasUsdcTrustline, isSyncing } = useLiveVault(activeAccount?.walletAddress);
-  // 🌟 FINAL ARMOR: Pull the master REST sync lock from Zustand
   const isInitialSyncComplete = useStore((state: any) => state.isInitialSyncComplete);
 
-  // const NATIVE_TOKEN_ID = import.meta.env.VITE_TESTNET_USDC || "CCRKWNDORTBX5XFCQIM7PZEH6AEBZSPYKAWOYL65DL3OYIXO65Y3UYGJ";
-  // const { isFetching: isNativeFetching } = useSorobanBalance(activeAccount?.walletAddress, NATIVE_TOKEN_ID);
-
-  // 🌟 NEW: THE BULLETPROOF STATE AUTO-HEALER
+  // 🌟 STATE AUTO-HEALER
   useEffect(() => {
     if (parseFloat(balances.xlm) > 0 && activeAccount && !activeAccount.isReady) {
       const healedAccount = { ...activeAccount, isReady: true };
-      setActiveAccount(healedAccount); 
-      
+      setActiveAccount(healedAccount);
+
       try {
         const storedStr = localStorage.getItem("bingtellar_user");
         if (storedStr) {
-           const storedUser = JSON.parse(storedStr);
-           localStorage.setItem("bingtellar_user", JSON.stringify({ ...storedUser, isReady: true })); 
+          const storedUser = JSON.parse(storedStr);
+          localStorage.setItem("bingtellar_user", JSON.stringify({ ...storedUser, isReady: true }));
         }
-      } catch (e) {
+      } catch {
         console.warn("Auto-healer caught a local cache formatting error. Proceeding safely.");
       }
-      
-      api.patch(`/users/${activeAccount.id}`, { isReady: true }).catch(() => null); 
+
+      api.patch(`/users/${activeAccount.id}`, { isReady: true }).catch(() => null);
     }
   }, [balances.xlm, activeAccount?.isReady, activeAccount?.id, setActiveAccount]);
 
@@ -285,27 +300,26 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
   const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
   const [isSendEmailModalOpen, setIsSendEmailModalOpen] = useState(false);
   const [isPayRequestModalOpen, setIsPayRequestModalOpen] = useState(false);
-  
+
   // 🌟 COPILOT STATES
   const isRadarOpen = useStore((state: any) => state.isRadarOpen);
   const setIsRadarOpen = useStore((state: any) => state.setIsRadarOpen);
   const radarLayoutMode = useStore((state: any) => state.radarLayoutMode) || 'sidebar';
   const setRadarLayoutMode = useStore((state: any) => state.setRadarLayoutMode);
-  
+
   // 🌟 SUPPORT MODAL STATE
   const [isSupportModalOpen, setIsSupportModalOpen] = useState(false);
   const [supportTxId, setSupportTxId] = useState("");
-  
+
   const [withdrawalPrefill, setWithdrawalPrefill] = useState<any>(null);
   const [emailPrefill, setEmailPrefill] = useState<any>(null);
-  const [sendAmountPrefill, setSendAmountPrefill] = useState<string | number>(""); 
+  const [sendAmountPrefill, setSendAmountPrefill] = useState<string | number>("");
   const [selectedRequestId, setSelectedRequestId] = useState("");
 
-  const [isInitialLoad, setIsInitialLoad] = useState(!useStore.getState().activeAccount);  
+  const [isInitialLoad, setIsInitialLoad] = useState(!useStore.getState().activeAccount);
   const [isPageLoading, setIsPageLoading] = useState(false);
   const [isAccountSwitching, setIsAccountSwitching] = useState(false);
 
-  // Keep UX skeletons working when URL changes
   useEffect(() => {
     setIsPageLoading(true);
     const timer = setTimeout(() => setIsPageLoading(false), 800);
@@ -313,8 +327,8 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
   }, [location.pathname]);
 
   const currentUserId = useMemo(() => {
-    if (activeAccount && activeAccount.id) return activeAccount.id; 
-    return "9"; 
+    if (activeAccount && activeAccount.id) return String(activeAccount.id);
+    return "";
   }, [activeAccount]);
 
   const sessionMaster = useMemo(() => {
@@ -328,7 +342,7 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
 
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
-    const reqId = urlParams.get('pay_req'); 
+    const reqId = urlParams.get('pay_req');
     if (reqId) {
       setSelectedRequestId(reqId);
       setIsPayRequestModalOpen(true);
@@ -336,7 +350,6 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
     }
   }, []);
 
-  // 🌟 RESTORED: Central Sync Engine Hook
   useDashboardSync(sessionMasterId as string);
 
   useEffect(() => {
@@ -346,7 +359,7 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
     }
   }, [activeAccount, sessionMasterId]);
 
-  // 🌟 RESTORED: Vault Activation Function
+  // 🌟 MAINNET-SAFE VAULT ACTIVATION (Circle USDC Trustline + Dynamic Fee)
   const handleActivateVault = async () => {
     if (pinInput.length < 6) return;
     setVaultSetupState("loading");
@@ -354,20 +367,20 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
 
     try {
       let encryptedKey = activeAccount?.encryptedWalletKey;
-      
+
       if (!encryptedKey) {
         try {
           const res = await api.get(`/users/${activeAccount?.id}`);
           const fetchedData = res.data;
-          
+
           if (fetchedData?.user?.encryptedWalletKey) {
             encryptedKey = fetchedData.user.encryptedWalletKey;
-            setActiveAccount({ ...activeAccount, encryptedWalletKey: encryptedKey }); 
-            
+            setActiveAccount({ ...activeAccount, encryptedWalletKey: encryptedKey });
+
             const storedStr = localStorage.getItem("bingtellar_user");
             if (storedStr) {
-               const storedUser = JSON.parse(storedStr);
-               localStorage.setItem("bingtellar_user", JSON.stringify({ ...storedUser, encryptedWalletKey: encryptedKey }));
+              const storedUser = JSON.parse(storedStr);
+              localStorage.setItem("bingtellar_user", JSON.stringify({ ...storedUser, encryptedWalletKey: encryptedKey }));
             }
           }
         } catch (e) {
@@ -381,7 +394,7 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
       let rawSecretKey = "";
       try {
         rawSecretKey = await LocalCryptoUtil.decrypt(encryptedKey, pinInput);
-      } catch (e) {
+      } catch {
         throw new Error("Incorrect PIN. Please try again.");
       }
 
@@ -389,52 +402,46 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
         throw new Error("Incorrect PIN. Decryption yielded invalid data.");
       }
 
-      // 🌟 DYNAMIC NETWORK ROUTING
-      const isMainnet = import.meta.env.VITE_STELLAR_NETWORK === 'mainnet';
-      const horizonUrl = isMainnet ? "https://horizon.stellar.org" : "https://horizon-testnet.stellar.org";
-      const currentNetwork = isMainnet ? Networks.PUBLIC : Networks.TESTNET;
-
-      const horizonServer = new Horizon.Server(horizonUrl); 
+      const horizonServer = createHorizonServer();
       const userKeypair = Keypair.fromSecret(rawSecretKey);
-      
+
       let userAccount;
       try {
         userAccount = await horizonServer.loadAccount(userKeypair.publicKey());
-      } catch (e) {
+      } catch {
         throw new Error("Wallet not found on blockchain. Admin may not have funded it yet.");
       }
-      
-      const platformRes = await api.get(`/platform/info`);
-      if (!platformRes.data?.platformPublicKey) throw new Error("Failed to fetch platform issuer key.");
-      const { platformPublicKey } = platformRes.data;
-      
-      const usdcAsset = new Asset("USDC", platformPublicKey);
 
-      const tx = new TransactionBuilder(userAccount, { fee: "100", networkPassphrase: currentNetwork })
+      const usdcAsset = getUsdcAsset();
+      const dynamicFee = await getDynamicHorizonFee(horizonServer);
+
+      const tx = new TransactionBuilder(userAccount, {
+        fee: dynamicFee,
+        networkPassphrase: NETWORK_PASSPHRASE,
+      })
         .addOperation(Operation.changeTrust({ asset: usdcAsset }))
-        .setTimeout(30)
+        .setTimeout(60)
         .build();
 
       tx.sign(userKeypair);
-      
+
       try {
         await horizonServer.submitTransaction(tx);
       } catch (submitErr: any) {
         let errCode = "Blockchain submission failed.";
         if (submitErr?.response?.data?.extras?.result_codes?.operations) {
-           errCode = "Stellar Error: " + submitErr.response.data.extras.result_codes.operations.join(", ");
-           if (errCode.includes("op_low_reserve")) {
-             errCode = "Blockchain rejected: Admin must fund wallet with 2.5 XLM, not 1.5 XLM.";
-           }
+          errCode = "Stellar Error: " + submitErr.response.data.extras.result_codes.operations.join(", ");
+          if (errCode.includes("op_low_reserve")) {
+            errCode = "Blockchain rejected: Admin must fund wallet with 2.5 XLM, not 1.5 XLM.";
+          }
         }
         throw new Error(errCode);
       }
-      
+
       setVaultSetupState("success");
-      setPinInput(""); 
-      
-      // 🌟 FIXED: Fire the new unified event bus
-      window.dispatchEvent(new Event('BLINK_ONCHAIN_SYNC')); 
+      setPinInput("");
+
+      window.dispatchEvent(new Event('BLINK_ONCHAIN_SYNC'));
 
       setTimeout(() => {
         setTrustlineConfirmed(true);
@@ -449,7 +456,7 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
 
   const hasPendingItems = useMemo(() => {
     if (!Array.isArray(transactions)) return false;
-    return transactions.some(tx => 
+    return transactions.some(tx =>
       ["pending", "processing"].includes(tx.status?.toLowerCase()) ||
       ["claim_pending", "claim_processing", "pending"].includes(tx.trackingState?.toLowerCase())
     );
@@ -457,12 +464,11 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
 
   // SMART POLLING: Only poll when pending items exist
   useEffect(() => {
-    let intervalId: NodeJS.Timeout;
+    let intervalId: ReturnType<typeof setInterval>;
     if (hasPendingItems) {
       intervalId = setInterval(() => {
-        // 🌟 FIXED: Fire the new unified event bus
         window.dispatchEvent(new Event('BLINK_ONCHAIN_SYNC'));
-      }, 20000); 
+      }, 20000);
     }
     return () => {
       if (intervalId) clearInterval(intervalId);
@@ -484,16 +490,16 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
 
         const bulkTxs = transactions.filter((tx: any) => tx.type === 'bulk_payment');
         if (bulkTxs.length > 0) {
-           const batchPromises = bulkTxs.map((tx: any) => {
-              const bId = tx.batchId || tx.reference;
-              return api.get(`/escrows/batch/${bId}`).catch(() => null);
-           });
-           const batchResults = await Promise.all(batchPromises);
-           batchResults.forEach(res => {
-              if (res && res.data && Array.isArray(res.data)) {
-                  combinedEscrows = [...combinedEscrows, ...res.data];
-              }
-           });
+          const batchPromises = bulkTxs.map((tx: any) => {
+            const bId = tx.batchId || tx.reference;
+            return api.get(`/escrows/batch/${bId}`).catch(() => null);
+          });
+          const batchResults = await Promise.all(batchPromises);
+          batchResults.forEach(res => {
+            if (res && res.data && Array.isArray(res.data)) {
+              combinedEscrows = [...combinedEscrows, ...res.data];
+            }
+          });
         }
 
         if (isMounted) setEscrowsDb(combinedEscrows);
@@ -506,16 +512,14 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
 
     fetchContextData();
     const interval = setInterval(fetchContextData, 60000);
-    // 🌟 FIXED: Listen to the new unified event bus
     window.addEventListener('BLINK_ONCHAIN_SYNC', fetchContextData);
-    
+
     return () => {
       isMounted = false;
       clearInterval(interval);
       window.removeEventListener('BLINK_ONCHAIN_SYNC', fetchContextData);
     };
-  }, [transactions.length]); // 🔥 FIX: Kills the infinite network storm
-
+  }, [transactions.length]);
 
   // =========================================================================
   // 2. THE TITANIUM AGGREGATE ENGINE
@@ -526,120 +530,120 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
 
     if (["claim_completed", "claimed", "completed", "released", "paid", "successful", "settled"].includes(s)) return "completed";
     if (["failed", "rejected", "expired"].includes(s)) return "failed";
-    if (["claim_canceled", "cancelled"].includes(s)) return "cancelled"; 
+    if (["claim_canceled", "cancelled"].includes(s)) return "cancelled";
 
     if (txType === 'payment' || txType === 'incoming_escrow' || txType === 'transfer' || txType === 'bulk_payment') {
-        if (s === 'claiming' || t === 'claim_processing' || t === 'claim_started') return 'claiming';
-        if (s === 'in_escrow' || s === 'active' || s === 'ready') return 'in_escrow';
-        if (s === 'deploying' || s === 'pending' || s === 'processing') return 'processing';
+      if (s === 'claiming' || t === 'claim_processing' || t === 'claim_started') return 'claiming';
+      if (s === 'in_escrow' || s === 'active' || s === 'ready') return 'in_escrow';
+      if (s === 'deploying' || s === 'pending' || s === 'processing') return 'processing';
     }
 
-    if (s === "processing") return "processing"; 
-    return "pending"; 
+    if (s === "processing") return "processing";
+    return "pending";
   };
 
   const safeTransactions = Array.isArray(transactions) ? transactions : [];
   const isMasterWallet = !activeAccount?.muxedId || activeAccount?.muxedId === "MASTER_WALLET";
-  
+
   const localFilteredTxs = useMemo(() => {
-      const scopedTxs = safeTransactions.filter((tx: any) => {
-          if (isMasterWallet) return !tx.subAccountId || tx.subAccountId === null;
-          return String(tx.subAccountId) === String(activeAccount?.id);
-      });
+    const scopedTxs = safeTransactions.filter((tx: any) => {
+      if (isMasterWallet) return !tx.subAccountId || tx.subAccountId === null;
+      return String(tx.subAccountId) === String(activeAccount?.id);
+    });
 
-      return scopedTxs.map((tx: any) => {
-        const cleanReference = tx.reference ? String(tx.reference).replace("_incoming", "") : String(tx.id);
-        const currentType = tx.type as string;
-        let enrichedTx = { ...tx };
+    return scopedTxs.map((tx: any) => {
+      const cleanReference = tx.reference ? String(tx.reference).replace("_incoming", "") : String(tx.id);
+      const currentType = tx.type as string;
+      let enrichedTx = { ...tx };
 
-        if (currentType === 'bulk_payment') {
-            const bulkChildren = escrowsDb.filter((e: any) => 
-               e.batchId === cleanReference || e.reference === cleanReference || e.claimId === cleanReference
-            );
+      if (currentType === 'bulk_payment') {
+        const bulkChildren = escrowsDb.filter((e: any) =>
+          e.batchId === cleanReference || e.reference === cleanReference || e.claimId === cleanReference
+        );
 
-            if (bulkChildren.length > 0) {
-                const total = bulkChildren.length;
-                
-                const healedChildren = bulkChildren.map(c => {
-                    let parsedTimeline: any[] = [];
-                    try { 
-                        const raw = typeof c.timeline === 'string' ? JSON.parse(c.timeline) : (c.timeline || []); 
-                        parsedTimeline = Array.isArray(raw) ? raw : []; 
-                    } catch(e) {}
-                    
-                    const hasFailedEvent = parsedTimeline.some((evt: any) => {
-                        const s = String(evt?.state || '').toLowerCase();
-                        return s.includes('fail') || s.includes('expire');
-                    });
-                    const hasCancelledEvent = parsedTimeline.some((evt: any) => String(evt?.state || '').toLowerCase().includes('cancel'));
-                    
-                    const rawStatus = String(c.status || '').toLowerCase();
-                    let healedStatus = rawStatus || 'pending';
+        if (bulkChildren.length > 0) {
+          const total = bulkChildren.length;
 
-                    if (hasCancelledEvent && !['cancelled', 'claim_canceled'].includes(healedStatus)) {
-                        healedStatus = 'cancelled';
-                    } else if (hasFailedEvent && healedStatus !== 'failed') {
-                        healedStatus = 'failed';
-                    }
+          const healedChildren = bulkChildren.map(c => {
+            let parsedTimeline: any[] = [];
+            try {
+              const raw = typeof c.timeline === 'string' ? JSON.parse(c.timeline) : (c.timeline || []);
+              parsedTimeline = Array.isArray(raw) ? raw : [];
+            } catch {}
 
-                    return { ...c, status: healedStatus, trackingState: String(c.trackingState || '').toLowerCase() };
-                });
+            const hasFailedEvent = parsedTimeline.some((evt: any) => {
+              const s = String(evt?.state || '').toLowerCase();
+              return s.includes('fail') || s.includes('expire');
+            });
+            const hasCancelledEvent = parsedTimeline.some((evt: any) => String(evt?.state || '').toLowerCase().includes('cancel'));
 
-                const completed = healedChildren.filter(c => c.status === 'completed' || c.status === 'claimed').length;
-                const cancelled = healedChildren.filter(c => c.status === 'cancelled' || c.status === 'claim_canceled').length;
-                const failed = healedChildren.filter(c => c.status === 'failed' || c.status === 'rejected' || c.status === 'expired').length;
-                const claiming = healedChildren.filter(c => c.trackingState === 'claim_processing' || c.trackingState === 'claim_started').length;
-                const pending = healedChildren.filter(c => c.status === 'pending' || c.status === 'processing' || c.status === 'deploying').length;
+            const rawStatus = String(c.status || '').toLowerCase();
+            let healedStatus = rawStatus || 'pending';
 
-                const totalTerminal = completed + cancelled + failed;
-
-                if (pending > 0) {
-                    enrichedTx.status = 'processing';
-                } else if (cancelled === total) {
-                    enrichedTx.status = 'cancelled'; 
-                } else if (failed + cancelled === total) {
-                    enrichedTx.status = 'failed'; 
-                } else if (totalTerminal === total) {
-                    enrichedTx.status = 'completed'; 
-                } else if (claiming > 0 || completed > 0) {
-                    enrichedTx.status = 'claiming'; 
-                } else {
-                    enrichedTx.status = 'in_escrow'; 
-                }
+            if (hasCancelledEvent && !['cancelled', 'claim_canceled'].includes(healedStatus)) {
+              healedStatus = 'cancelled';
+            } else if (hasFailedEvent && healedStatus !== 'failed') {
+              healedStatus = 'failed';
             }
-        } else {
-            const relatedEscrow = escrowsDb.find((e: any) => String(e.id) === cleanReference || String(e.claimId) === cleanReference); 
-            if (relatedEscrow) {
-                let parsedTimeline: any[] = [];
-                try { 
-                    const raw = typeof relatedEscrow.timeline === 'string' ? JSON.parse(relatedEscrow.timeline) : (relatedEscrow.timeline || []); 
-                    parsedTimeline = Array.isArray(raw) ? raw : []; 
-                } catch(e) {}
-                
-                const hasFailedEvent = parsedTimeline.some((evt: any) => {
-                    const s = String(evt?.state || '').toLowerCase();
-                    return s.includes('fail') || s.includes('expire');
-                });
-                const hasCancelledEvent = parsedTimeline.some((evt: any) => String(evt?.state || '').toLowerCase().includes('cancel'));
-                
-                const rawStatus = String(relatedEscrow.status || '').toLowerCase();
-                let healedStatus = rawStatus || 'pending';
 
-                if (hasCancelledEvent && !['cancelled', 'claim_canceled'].includes(healedStatus)) {
-                    healedStatus = 'cancelled';
-                } else if (hasFailedEvent && healedStatus !== 'failed') {
-                    healedStatus = 'failed';
-                }
+            return { ...c, status: healedStatus, trackingState: String(c.trackingState || '').toLowerCase() };
+          });
 
-                enrichedTx = { ...enrichedTx, status: healedStatus, trackingState: String(relatedEscrow.trackingState || '').toLowerCase() };
-            }
+          const completed = healedChildren.filter(c => c.status === 'completed' || c.status === 'claimed').length;
+          const cancelled = healedChildren.filter(c => c.status === 'cancelled' || c.status === 'claim_canceled').length;
+          const failed = healedChildren.filter(c => c.status === 'failed' || c.status === 'rejected' || c.status === 'expired').length;
+          const claiming = healedChildren.filter(c => c.trackingState === 'claim_processing' || c.trackingState === 'claim_started').length;
+          const pending = healedChildren.filter(c => c.status === 'pending' || c.status === 'processing' || c.status === 'deploying').length;
+
+          const totalTerminal = completed + cancelled + failed;
+
+          if (pending > 0) {
+            enrichedTx.status = 'processing';
+          } else if (cancelled === total) {
+            enrichedTx.status = 'cancelled';
+          } else if (failed + cancelled === total) {
+            enrichedTx.status = 'failed';
+          } else if (totalTerminal === total) {
+            enrichedTx.status = 'completed';
+          } else if (claiming > 0 || completed > 0) {
+            enrichedTx.status = 'claiming';
+          } else {
+            enrichedTx.status = 'in_escrow';
+          }
         }
+      } else {
+        const relatedEscrow = escrowsDb.find((e: any) => String(e.id) === cleanReference || String(e.claimId) === cleanReference);
+        if (relatedEscrow) {
+          let parsedTimeline: any[] = [];
+          try {
+            const raw = typeof relatedEscrow.timeline === 'string' ? JSON.parse(relatedEscrow.timeline) : (relatedEscrow.timeline || []);
+            parsedTimeline = Array.isArray(raw) ? raw : [];
+          } catch {}
 
-        return {
-          ...enrichedTx,
-          status: mapDbStatusToUi(enrichedTx.status, enrichedTx.trackingState, currentType)
-        };
-      }).sort((a, b) => new Date(b.date || b.createdAt).getTime() - new Date(a.date || a.createdAt).getTime());
+          const hasFailedEvent = parsedTimeline.some((evt: any) => {
+            const s = String(evt?.state || '').toLowerCase();
+            return s.includes('fail') || s.includes('expire');
+          });
+          const hasCancelledEvent = parsedTimeline.some((evt: any) => String(evt?.state || '').toLowerCase().includes('cancel'));
+
+          const rawStatus = String(relatedEscrow.status || '').toLowerCase();
+          let healedStatus = rawStatus || 'pending';
+
+          if (hasCancelledEvent && !['cancelled', 'claim_canceled'].includes(healedStatus)) {
+            healedStatus = 'cancelled';
+          } else if (hasFailedEvent && healedStatus !== 'failed') {
+            healedStatus = 'failed';
+          }
+
+          enrichedTx = { ...enrichedTx, status: healedStatus, trackingState: String(relatedEscrow.trackingState || '').toLowerCase() };
+        }
+      }
+
+      return {
+        ...enrichedTx,
+        status: mapDbStatusToUi(enrichedTx.status, enrichedTx.trackingState, currentType)
+      };
+    }).sort((a, b) => new Date(b.date || b.createdAt).getTime() - new Date(a.date || a.createdAt).getTime());
   }, [safeTransactions, isMasterWallet, activeAccount?.id, escrowsDb]);
 
   const latestTxsRef = useRef(localFilteredTxs);
@@ -656,234 +660,224 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
   // 🌟 THE AGENTIC INTERCEPTOR
   useEffect(() => {
     const handleAgentAction = (e: any) => {
-       const { type, amount, recipient, prefill, format, timeframe, label, name, network, accountName, recipientName, note, memo, description, method } = e.detail;
-       
-       if (type === 'SEND') {
-          let mergedPrefill = prefill ? { ...prefill } : {};
-          if (recipient) {
-             mergedPrefill.details = recipient;
-             mergedPrefill.email = recipient;
+      const { type, amount, recipient, prefill, format, timeframe, label, name, network, accountName, recipientName, note, memo, description, method } = e.detail;
+
+      if (type === 'SEND') {
+        const mergedPrefill = prefill ? { ...prefill } : {};
+        if (recipient) {
+          mergedPrefill.details = recipient;
+          mergedPrefill.email = recipient;
+        }
+
+        const finalName = label || name || accountName || recipientName || note || memo || description || prefill?.label || prefill?.name || prefill?.accountName || prefill?.recipientName || prefill?.note || prefill?.memo;
+        if (finalName) mergedPrefill.name = finalName;
+
+        setEmailPrefill(Object.keys(mergedPrefill).length > 0 ? mergedPrefill : null);
+        if (amount) setSendAmountPrefill(amount);
+        setIsSendEmailModalOpen(true);
+      } else if (type === 'WITHDRAWAL') {
+        const mergedPrefill = prefill ? { ...prefill } : {};
+        if (amount) mergedPrefill.amount = amount;
+        if (recipient) mergedPrefill.details = recipient;
+
+        if (method) mergedPrefill.method = method;
+
+        const finalName = label || name || accountName || recipientName || note || memo || description || prefill?.label || prefill?.name || prefill?.accountName || prefill?.recipientName || prefill?.note || prefill?.memo;
+        if (finalName) mergedPrefill.name = finalName;
+
+        if (network) mergedPrefill.network = network;
+
+        setWithdrawalPrefill(Object.keys(mergedPrefill).length > 0 ? mergedPrefill : null);
+        setIsWithdrawalModalOpen(true);
+      } else if (type === 'DEPOSIT') {
+        setIsDepositModalOpen(true);
+      } else if (type === 'VIEW_TRANSACTIONS') {
+        navigate("/dashboard/transactions");
+      } else if (type === 'REQUEST_PAYMENT') {
+        navigate("/dashboard/payments");
+      } else if (type === 'CREATE_LEDGER') {
+        setIsCreateModalOpen(true);
+      } else if (type === 'OPEN_SUPPORT_TICKET') {
+        if (e.detail.transactionId) {
+          setSupportTxId(e.detail.transactionId);
+        } else {
+          setSupportTxId("");
+        }
+        setIsSupportModalOpen(true);
+      } else if (type === 'NAVIGATE_SETTINGS') {
+        navigate("/dashboard/settings");
+        setIsRadarOpen(false);
+      } else if (type === 'EXPORT_DOCUMENT') {
+        const now = new Date();
+        const currentMonth = now.getMonth();
+        const currentYear = now.getFullYear();
+
+        const txsToExport = latestTxsRef.current.filter((tx: any) => {
+          if (timeframe === 'all') return true;
+          const txDate = new Date(tx.date || tx.createdAt);
+          if (timeframe === 'this_month') return txDate.getMonth() === currentMonth && txDate.getFullYear() === currentYear;
+          if (timeframe === 'last_month') {
+            const targetMonth = currentMonth === 0 ? 11 : currentMonth - 1;
+            const targetYear = currentMonth === 0 ? currentYear - 1 : currentYear;
+            return txDate.getMonth() === targetMonth && txDate.getFullYear() === targetYear;
           }
-          
-          const finalName = label || name || accountName || recipientName || note || memo || description || prefill?.label || prefill?.name || prefill?.accountName || prefill?.recipientName || prefill?.note || prefill?.memo;
-          if (finalName) mergedPrefill.name = finalName;
-          
-          setEmailPrefill(Object.keys(mergedPrefill).length > 0 ? mergedPrefill : null);
-          if (amount) setSendAmountPrefill(amount);
-          setIsSendEmailModalOpen(true);
-       } 
-       else if (type === 'WITHDRAWAL') {
-          let mergedPrefill = prefill ? { ...prefill } : {};
-          if (amount) mergedPrefill.amount = amount;
-          if (recipient) mergedPrefill.details = recipient;
-          
-          if (method) mergedPrefill.method = method; 
-          
-          const finalName = label || name || accountName || recipientName || note || memo || description || prefill?.label || prefill?.name || prefill?.accountName || prefill?.recipientName || prefill?.note || prefill?.memo;
-          if (finalName) mergedPrefill.name = finalName;
-          
-          if (network) mergedPrefill.network = network;
+          if (timeframe === 'this_year') return txDate.getFullYear() === currentYear;
+          if (timeframe === 'today') return txDate.toDateString() === now.toDateString();
+          return true;
+        });
 
-          setWithdrawalPrefill(Object.keys(mergedPrefill).length > 0 ? mergedPrefill : null);
-          setIsWithdrawalModalOpen(true);
-       }
-       else if (type === 'DEPOSIT') {
-          setIsDepositModalOpen(true);
-       }
-       else if (type === 'VIEW_TRANSACTIONS') {
-         navigate("/dashboard/transactions");
-       }
-       else if (type === 'REQUEST_PAYMENT') {
-         navigate("/dashboard/payments");
-       }
-       else if (type === 'CREATE_LEDGER') {
-         setIsCreateModalOpen(true);
-       }
-       else if (type === 'OPEN_SUPPORT_TICKET') {
-         if (e.detail.transactionId) {
-            setSupportTxId(e.detail.transactionId); 
-         } else {
-            setSupportTxId(""); 
-         }
-         setIsSupportModalOpen(true);
-       }
-       else if (type === 'NAVIGATE_SETTINGS') {
-         navigate("/dashboard/settings");
-         setIsRadarOpen(false); 
-       }
-       else if (type === 'EXPORT_DOCUMENT') {
-          const now = new Date();
-          const currentMonth = now.getMonth();
-          const currentYear = now.getFullYear();
+        if (txsToExport.length === 0) return;
 
-          const txsToExport = latestTxsRef.current.filter((tx: any) => {
-              if (timeframe === 'all') return true;
-              const txDate = new Date(tx.date || tx.createdAt);
-              if (timeframe === 'this_month') return txDate.getMonth() === currentMonth && txDate.getFullYear() === currentYear;
-              if (timeframe === 'last_month') {
-                  const targetMonth = currentMonth === 0 ? 11 : currentMonth - 1;
-                  const targetYear = currentMonth === 0 ? currentYear - 1 : currentYear;
-                  return txDate.getMonth() === targetMonth && txDate.getFullYear() === targetYear;
-              }
-              if (timeframe === 'this_year') return txDate.getFullYear() === currentYear;
-              if (timeframe === 'today') return txDate.toDateString() === now.toDateString();
-              return true;
-          });
+        if (format === 'csv') {
+          const headers = ["Date", "Type", "Status", "Amount", "Reference", "Description"].map(escapeCsvCell).join(",") + "\n";
+          const rows = txsToExport.map((tx: any) => [
+            new Date(tx.date || tx.createdAt).toISOString(),
+            (tx.type || '').toUpperCase(),
+            (tx.status || '').toUpperCase(),
+            tx.amount,
+            tx.reference || tx.id,
+            tx.description || '',
+          ].map(escapeCsvCell).join(",")).join("\n");
 
-          if (txsToExport.length === 0) return; 
+          const blob = new Blob([headers + rows], { type: 'text/csv;charset=utf-8;' });
+          const url = window.URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `Blink_Treasury_Ledger_${String(timeframe || 'ALL').toUpperCase()}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          window.URL.revokeObjectURL(url);
+        } else if (format === 'pdf') {
+          const currentAcc = activeAccountRef.current;
+          const companyName = currentAcc ? (currentAcc.businessName || currentAcc.name || currentAcc.alias || 'Corporate Account') : 'Corporate Account';
 
-          if (format === 'csv') {
-              const headers = "Date,Type,Status,Amount,Reference,Description\n";
-              const rows = txsToExport.map((tx: any) => {
-                  const date = new Date(tx.date || tx.createdAt).toISOString();
-                  const desc = (tx.description || '').replace(/"/g, '""'); 
-                  return `"${date}","${(tx.type || '').toUpperCase()}","${(tx.status || '').toUpperCase()}","${tx.amount}","${tx.reference || tx.id}","${desc}"`;
-              }).join("\n");
-              
-              const blob = new Blob([headers + rows], { type: 'text/csv;charset=utf-8;' });
-              const url = window.URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url;
-              a.download = `Blink_Treasury_Ledger_${timeframe.toUpperCase()}.csv`;
-              document.body.appendChild(a);
-              a.click();
-              document.body.removeChild(a);
-              window.URL.revokeObjectURL(url);
-          } 
-          else if (format === 'pdf') {
-              const currentAcc = activeAccountRef.current;
-              const companyName = currentAcc ? (currentAcc.businessName || currentAcc.name || currentAcc.alias || 'Corporate Account') : 'Corporate Account';
-              
-              const isMaster = !currentAcc || !currentAcc.muxedId || currentAcc.muxedId === 'MASTER_WALLET';
-              const accountId = currentAcc ? (isMaster ? (currentAcc.id || 'Primary Ledger') : currentAcc.muxedId) : 'Primary Ledger';
-              
-              const rawWallet = currentAcc?.walletAddress || currentAcc?.muxedAddress || '';
-              const walletAddressStr = rawWallet.length > 20 
-                 ? `${rawWallet.substring(0, 12)}...${rawWallet.substring(rawWallet.length - 12)}` 
-                 : 'Not Available';
+          const isMaster = !currentAcc || !currentAcc.muxedId || currentAcc.muxedId === 'MASTER_WALLET';
+          const accountId = currentAcc ? (isMaster ? (currentAcc.id || 'Primary Ledger') : currentAcc.muxedId) : 'Primary Ledger';
 
-              const generationDate = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+          const rawWallet = currentAcc?.walletAddress || currentAcc?.muxedAddress || '';
+          const walletAddressStr = rawWallet.length > 20
+            ? `${rawWallet.substring(0, 12)}...${rawWallet.substring(rawWallet.length - 12)}`
+            : 'Not Available';
 
-              const rowsHtml = txsToExport.map((tx: any) => {
-                  const date = new Date(tx.date || tx.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-                  const txAmount = Number(tx.amount).toLocaleString('en-US', { minimumFractionDigits: 2 });
-                  const txType = (tx.type || 'Transaction').toUpperCase();
-                  const txStatus = (tx.status || 'COMPLETED').toUpperCase();
-                  
-                  const statusColor = txStatus === 'COMPLETED' || txStatus === 'SETTLED' ? '#10B981' : txStatus === 'FAILED' ? '#EF4444' : '#F59E0B';
-                  
-                  return `<tr>
-                    <td style="padding:14px 8px;border-bottom:1px solid #f0f0f0;color:#555;">${date}</td>
-                    <td style="padding:14px 8px;border-bottom:1px solid #f0f0f0;font-weight:600;">${txType}</td>
-                    <td style="padding:14px 8px;border-bottom:1px solid #f0f0f0;font-weight:bold;color:#111;">$${txAmount}</td>
-                    <td style="padding:14px 8px;border-bottom:1px solid #f0f0f0;"><span style="color:${statusColor};font-weight:bold;font-size:11px;">${txStatus}</span></td>
-                  </tr>`;
-              }).join('');
-              
-              const htmlContent = `
-                  <!DOCTYPE html>
-                  <html>
-                  <head>
-                      <title>Blink Treasury Statement</title>
-                      <style>
-                          @page { margin: 0; }
-                          @media print {
-                              body { 
-                                  margin: 1.5cm; 
-                                  -webkit-print-color-adjust: exact; 
-                                  print-color-adjust: exact; 
-                              }
-                              .footer {
-                                  position: fixed;
-                                  bottom: 0;
-                                  left: 0;
-                                  right: 0;
-                              }
-                          }
-                          body {
-                              font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; 
-                              color: #111;
-                              padding: 40px;
-                          }
-                          .footer {
-                              margin-top: 60px;
-                              padding-top: 15px;
-                              border-top: 1px solid #eaeaea;
-                              text-align: center;
-                              color: #888;
-                              font-size: 11px;
-                              line-height: 1.6;
-                          }
-                      </style>
-                  </head>
-                  <body>
-                      <!-- CORPORATE HEADER -->
-                      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom: 40px; border-bottom: 2px solid #111; padding-bottom: 20px;">
-                        <div>
-                           <h1 style="margin:0; font-size: 28px; letter-spacing: -0.5px;">Treasury Statement</h1>
-                           <p style="color:#111; font-size:16px; font-weight:600; margin-top:12px; margin-bottom:4px;">${companyName}</p>
-                           <p style="color:#666; font-size:13px; margin:0; font-family: monospace;">Ledger ID: ${accountId}</p>
-                           <p style="color:#666; font-size:13px; margin:2px 0 0 0; font-family: monospace;">Wallet: ${walletAddressStr}</p>
-                           <p style="color:#666; font-size:13px; margin-top:12px; margin-bottom:0;">Period: ${timeframe.replace('_', ' ').toUpperCase()}</p>
-                        </div>
-                        <div style="text-align:right;">
-                           <h2 style="margin:0; font-size:24px; letter-spacing: -0.5px;">Blink<span style="color:#3B82F6;">.</span></h2>
-                           <p style="color:#666; font-size:12px; margin-top:4px; margin-bottom:0;">A Bingtellar Company</p>
-                        </div>
-                      </div>
-                      
-                      <!-- LEDGER TABLE -->
-                      <table style="width:100%; border-collapse: collapse; text-align:left; font-size:13px; margin-bottom: 100px;">
-                          <tr style="background:#f8f9fa;">
-                            <th style="padding:12px 8px; border-bottom:1px solid #ddd; color:#666; font-weight:600;">DATE</th>
-                            <th style="padding:12px 8px; border-bottom:1px solid #ddd; color:#666; font-weight:600;">TYPE</th>
-                            <th style="padding:12px 8px; border-bottom:1px solid #ddd; color:#666; font-weight:600;">AMOUNT</th>
-                            <th style="padding:12px 8px; border-bottom:1px solid #ddd; color:#666; font-weight:600;">STATUS</th>
-                          </tr>
-                          ${rowsHtml}
-                      </table>
+          const generationDate = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-                      <!-- LEGAL & AUDIT FOOTER -->
-                      <div class="footer">
-                        <p style="margin: 0 0 4px 0; color: #444;"><strong>Blink Treasury & Payments (A Bingtellar Co)</strong></p>
-                        <p style="margin: 0 0 4px 0;">Generated securely via Radar Copilot on ${generationDate}</p>
-                        <p style="margin: 0;">This document is electronically generated and serves as an official ledger record of on-chain and off-chain disbursements.</p>
-                      </div>
-                  </body>
-                  </html>
-              `;
+          const rowsHtml = txsToExport.map((tx: any) => {
+            const date = new Date(tx.date || tx.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+            const txAmount = Number(tx.amount).toLocaleString('en-US', { minimumFractionDigits: 2 });
+            const txType = (tx.type || 'Transaction').toUpperCase();
+            const txStatus = (tx.status || 'COMPLETED').toUpperCase();
 
-              const iframe = document.createElement('iframe');
-              iframe.style.display = 'none';
-              document.body.appendChild(iframe);
-              
-              const iframeDoc = iframe.contentWindow?.document;
-              if (iframeDoc) {
-                  iframeDoc.open();
-                  iframeDoc.write(htmlContent);
-                  iframeDoc.close();
-                  
-                  setTimeout(() => {
-                      iframe.contentWindow?.focus();
-                      iframe.contentWindow?.print();
-                      setTimeout(() => { document.body.removeChild(iframe); }, 2000);
-                  }, 250);
-              }
+            const statusColor = txStatus === 'COMPLETED' || txStatus === 'SETTLED' ? '#10B981' : txStatus === 'FAILED' ? '#EF4444' : '#F59E0B';
+
+            return `<tr>
+              <td style="padding:14px 8px;border-bottom:1px solid #f0f0f0;color:#555;">${escapeHtml(date)}</td>
+              <td style="padding:14px 8px;border-bottom:1px solid #f0f0f0;font-weight:600;">${escapeHtml(txType)}</td>
+              <td style="padding:14px 8px;border-bottom:1px solid #f0f0f0;font-weight:bold;color:#111;">$${escapeHtml(txAmount)}</td>
+              <td style="padding:14px 8px;border-bottom:1px solid #f0f0f0;"><span style="color:${statusColor};font-weight:bold;font-size:11px;">${escapeHtml(txStatus)}</span></td>
+            </tr>`;
+          }).join('');
+
+          const htmlContent = `
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <title>Blink Treasury Statement</title>
+              <style>
+                @page { margin: 0; }
+                @media print {
+                  body {
+                    margin: 1.5cm;
+                    -webkit-print-color-adjust: exact;
+                    print-color-adjust: exact;
+                  }
+                  .footer {
+                    position: fixed;
+                    bottom: 0;
+                    left: 0;
+                    right: 0;
+                  }
+                }
+                body {
+                  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                  color: #111;
+                  padding: 40px;
+                }
+                .footer {
+                  margin-top: 60px;
+                  padding-top: 15px;
+                  border-top: 1px solid #eaeaea;
+                  text-align: center;
+                  color: #888;
+                  font-size: 11px;
+                  line-height: 1.6;
+                }
+              </style>
+            </head>
+            <body>
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom: 40px; border-bottom: 2px solid #111; padding-bottom: 20px;">
+                <div>
+                  <h1 style="margin:0; font-size: 28px; letter-spacing: -0.5px;">Treasury Statement</h1>
+                  <p style="color:#111; font-size:16px; font-weight:600; margin-top:12px; margin-bottom:4px;">${escapeHtml(companyName)}</p>
+                  <p style="color:#666; font-size:13px; margin:0; font-family: monospace;">Ledger ID: ${escapeHtml(accountId)}</p>
+                  <p style="color:#666; font-size:13px; margin:2px 0 0 0; font-family: monospace;">Wallet: ${escapeHtml(walletAddressStr)}</p>
+                  <p style="color:#666; font-size:13px; margin-top:12px; margin-bottom:0;">Period: ${escapeHtml(String(timeframe || 'ALL').replace('_', ' ').toUpperCase())}</p>
+                </div>
+                <div style="text-align:right;">
+                  <h2 style="margin:0; font-size:24px; letter-spacing: -0.5px;">Blink<span style="color:#3B82F6;">.</span></h2>
+                  <p style="color:#666; font-size:12px; margin-top:4px; margin-bottom:0;">A Bingtellar Company</p>
+                </div>
+              </div>
+
+              <table style="width:100%; border-collapse: collapse; text-align:left; font-size:13px; margin-bottom: 100px;">
+                <tr style="background:#f8f9fa;">
+                  <th style="padding:12px 8px; border-bottom:1px solid #ddd; color:#666; font-weight:600;">DATE</th>
+                  <th style="padding:12px 8px; border-bottom:1px solid #ddd; color:#666; font-weight:600;">TYPE</th>
+                  <th style="padding:12px 8px; border-bottom:1px solid #ddd; color:#666; font-weight:600;">AMOUNT</th>
+                  <th style="padding:12px 8px; border-bottom:1px solid #ddd; color:#666; font-weight:600;">STATUS</th>
+                </tr>
+                ${rowsHtml}
+              </table>
+
+              <div class="footer">
+                <p style="margin: 0 0 4px 0; color: #444;"><strong>Blink Treasury & Payments (A Bingtellar Co)</strong></p>
+                <p style="margin: 0 0 4px 0;">Generated securely via Radar Copilot on ${escapeHtml(generationDate)}</p>
+                <p style="margin: 0;">This document is electronically generated and serves as an official ledger record of on-chain and off-chain disbursements.</p>
+              </div>
+            </body>
+            </html>
+          `;
+
+          const iframe = document.createElement('iframe');
+          iframe.style.display = 'none';
+          document.body.appendChild(iframe);
+
+          const iframeDoc = iframe.contentWindow?.document;
+          if (iframeDoc) {
+            iframeDoc.open();
+            iframeDoc.write(htmlContent);
+            iframeDoc.close();
+
+            setTimeout(() => {
+              iframe.contentWindow?.focus();
+              iframe.contentWindow?.print();
+              setTimeout(() => { document.body.removeChild(iframe); }, 2000);
+            }, 250);
           }
-       }
-       else if (type === 'CANCEL_ESCROW' || type === 'RELEASE_ESCROW') {
-         navigate("/dashboard/transactions");
-         setIsRadarOpen(false); 
-         
-         setTimeout(() => {
-             window.dispatchEvent(new CustomEvent('agentic_escrow_action', { 
-                 detail: { 
-                     action: type, 
-                     targetId: e.detail.targetId 
-                 } 
-             }));
-         }, 400); 
-       }
+        }
+      } else if (type === 'CANCEL_ESCROW' || type === 'RELEASE_ESCROW') {
+        navigate("/dashboard/transactions");
+        setIsRadarOpen(false);
+
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('agentic_escrow_action', {
+            detail: {
+              action: type,
+              targetId: e.detail.targetId
+            }
+          }));
+        }, 400);
+      }
     };
 
     window.addEventListener('agentic_action', handleAgentAction);
@@ -894,67 +888,67 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
   // 🌟 3. ENTERPRISE ACCOUNTING MATRIX
   // =========================================================================
   const userMetrics = useMemo(() => {
-      const allTxs = localFilteredTxs;
+    const allTxs = localFilteredTxs;
 
-      const successful = allTxs.filter(tx => getMacroState(tx.status) === 'COMPLETED').length;
-      const failed = allTxs.filter(tx => getMacroState(tx.status) === 'FAILED').length;
-      const pending = allTxs.filter(tx => getMacroState(tx.status) === 'IN_PROGRESS').length;
-      const totalTxCount = successful + failed + pending;
+    const successful = allTxs.filter(tx => getMacroState(tx.status) === 'COMPLETED').length;
+    const failed = allTxs.filter(tx => getMacroState(tx.status) === 'FAILED').length;
+    const pending = allTxs.filter(tx => getMacroState(tx.status) === 'IN_PROGRESS').length;
+    const totalTxCount = successful + failed + pending;
 
-      const outboundTxs = allTxs.filter(tx => 
-          ["withdrawal", "payment", "transfer", "send", "bulk_payment"].includes(tx.type)
-      );
-      const validCommittedTxs = outboundTxs.filter(tx => 
-          getMacroState(tx.status) === 'COMPLETED' || getMacroState(tx.status) === 'IN_PROGRESS'
-      );
-      const totalSent = validCommittedTxs.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+    const outboundTxs = allTxs.filter(tx =>
+      ["withdrawal", "payment", "transfer", "send", "bulk_payment"].includes(tx.type)
+    );
+    const validCommittedTxs = outboundTxs.filter(tx =>
+      getMacroState(tx.status) === 'COMPLETED' || getMacroState(tx.status) === 'IN_PROGRESS'
+    );
+    const totalSent = validCommittedTxs.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
 
-      const avgAmount = validCommittedTxs.length > 0 ? totalSent / validCommittedTxs.length : 0;
+    const avgAmount = validCommittedTxs.length > 0 ? totalSent / validCommittedTxs.length : 0;
 
-      const totalYield = allTxs
-          .filter(tx => 
-              tx.type === "deposit" && 
-              getMacroState(tx.status) === 'COMPLETED' && 
-              (tx.reference?.includes("_yield") || tx.description?.includes("Yield Harvest"))
-          )
-          .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
-      
-      return {
-          successfulPayments: successful,
-          pendingPayments: pending,
-          failedPayments: failed,
-          outboundCount: totalTxCount, 
-          totalSentOut: totalSent,
-          totalYieldEarned: totalYield,
-          averageAmount: avgAmount
-      };
+    const totalYield = allTxs
+      .filter(tx =>
+        tx.type === "deposit" &&
+        getMacroState(tx.status) === 'COMPLETED' &&
+        (tx.reference?.includes("_yield") || tx.description?.includes("Yield Harvest"))
+      )
+      .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+
+    return {
+      successfulPayments: successful,
+      pendingPayments: pending,
+      failedPayments: failed,
+      outboundCount: totalTxCount,
+      totalSentOut: totalSent,
+      totalYieldEarned: totalYield,
+      averageAmount: avgAmount
+    };
   }, [localFilteredTxs]);
 
   const { successfulPayments, pendingPayments, failedPayments, outboundCount, totalSentOut, totalYieldEarned, averageAmount } = userMetrics;
 
   const chartData = useMemo(() => {
     if (!activeAccount?.id || localFilteredTxs.length === 0) {
-        return [ { amount: 0, date: new Date().toISOString() }, { amount: 0, date: new Date().toISOString() } ];
+      return [{ amount: 0, date: new Date().toISOString() }, { amount: 0, date: new Date().toISOString() }];
     }
 
     const validOutbound = localFilteredTxs
-      .filter((tx: any) => 
-          ["withdrawal", "payment", "transfer", "send", "bulk_payment"].includes(tx.type) && 
-          (getMacroState(tx.status) === 'COMPLETED' || getMacroState(tx.status) === 'IN_PROGRESS')
+      .filter((tx: any) =>
+        ["withdrawal", "payment", "transfer", "send", "bulk_payment"].includes(tx.type) &&
+        (getMacroState(tx.status) === 'COMPLETED' || getMacroState(tx.status) === 'IN_PROGRESS')
       )
-      .map((tx: any) => ({ 
-          amount: Number(tx.amount) || 0, 
-          date: tx.date || new Date().toISOString() 
+      .map((tx: any) => ({
+        amount: Number(tx.amount) || 0,
+        date: tx.date || new Date().toISOString()
       }));
 
     const plottedTxs = [...validOutbound].sort((a, b) => {
-        const timeA = new Date(a.date).getTime();
-        const timeB = new Date(b.date).getTime();
-        return (isNaN(timeB) ? 0 : timeB) - (isNaN(timeA) ? 0 : timeA);
+      const timeA = new Date(a.date).getTime();
+      const timeB = new Date(b.date).getTime();
+      return (isNaN(timeB) ? 0 : timeB) - (isNaN(timeA) ? 0 : timeA);
     });
 
     if (plottedTxs.length === 0) {
-        return [ { amount: 0, date: new Date().toISOString() }, { amount: 0, date: new Date().toISOString() } ];
+      return [{ amount: 0, date: new Date().toISOString() }, { amount: 0, date: new Date().toISOString() }];
     }
 
     const chronologicalTxs = [...plottedTxs].reverse();
@@ -962,25 +956,34 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
 
     const firstTxTime = new Date(chronologicalTxs[0].date).getTime();
     const safeOriginTime = isNaN(firstTxTime) ? Date.now() : firstTxTime;
-    
+
     const originDate = new Date(safeOriginTime - 60000).toISOString();
     const dataPoints = [{ amount: 0, date: originDate }];
 
     chronologicalTxs.forEach(tx => {
       cumulativeSum += tx.amount;
       const txTime = new Date(tx.date).getTime();
-      dataPoints.push({ 
-          amount: cumulativeSum, 
-          date: isNaN(txTime) ? new Date().toISOString() : tx.date 
+      dataPoints.push({
+        amount: cumulativeSum,
+        date: isNaN(txTime) ? new Date().toISOString() : tx.date
       });
     });
 
     return dataPoints;
   }, [localFilteredTxs, activeAccount?.id]);
 
+  // Kept ABOVE conditional returns to obey React's Rules of Hooks
+  const displayAccount = useMemo(() => {
+    if (!activeAccount) return null;
+    if (parseFloat(balances.xlm) > 0 && !activeAccount.isReady) {
+      return { ...activeAccount, isReady: true };
+    }
+    return activeAccount;
+  }, [activeAccount, balances.xlm]);
+
   const handleProfileClick = () => navigate("/dashboard/profile");
   const handleSeeAllAccounts = () => navigate("/dashboard/accounts");
-  
+
   const handleAccountSwitch = (account: any) => {
     setIsAccountSwitching(true);
     setActiveAccount(account);
@@ -990,34 +993,34 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
 
   const handleGlobalCreateSuccess = () => {
     setIsCreateModalOpen(false);
-    navigate("/dashboard/accounts"); 
+    navigate("/dashboard/accounts");
   };
 
   const handleRepeatTransaction = (tx: any) => {
     if (tx.type === "withdrawal") {
       const meta = tx.metadata?.recipientDetails || {};
-      
+
       setWithdrawalPrefill({
         method: tx.network === "mobile_money" ? "mobile" : "bank",
         bankName: meta.bankName || meta.provider || "",
         details: meta.accountNumber || meta.phoneNumber || "",
         name: meta.accountName || "",
-        amount: tx.amount 
+        amount: tx.amount
       });
-      
+
       setIsWithdrawalModalOpen(true);
     }
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem("bingtellar_user");
+  const handleLogout = async () => {
+    await useStore.getState().disconnect();
     if (onLogout) onLogout();
-    else window.location.href = "/login"; 
+    else window.location.href = "/login";
   };
 
   const handleInitiatePay = (recipient: any) => {
     const type = recipient.type || (recipient.email ? "Email" : "Wallet");
-    
+
     if (type === "Email") {
       setEmailPrefill(recipient);
       setIsSendEmailModalOpen(true);
@@ -1034,14 +1037,14 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
     if (activeAccount) {
       const updatedAccount = { ...activeAccount, isReady: true };
       setActiveAccount(updatedAccount);
-      
+
       const safeAccounts = Array.isArray(accounts) ? accounts : [];
-      const newAccounts = safeAccounts.map(acc => 
-         acc && (String(acc.id) === String(updatedAccount.id) && acc.muxedId === updatedAccount.muxedId) 
-         ? updatedAccount : acc
+      const newAccounts = safeAccounts.map(acc =>
+        acc && (String(acc.id) === String(updatedAccount.id) && acc.muxedId === updatedAccount.muxedId)
+          ? updatedAccount : acc
       ).filter(Boolean);
 
-      setAccounts(newAccounts); 
+      setAccounts(newAccounts);
     }
     navigate("/dashboard/balance");
   };
@@ -1064,38 +1067,27 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
   if (location.pathname.endsWith("/setup")) {
     return (
       <div className="h-screen w-screen bg-[#F5F4F0] flex items-center justify-center overflow-hidden">
-        <AccountSetupFlow 
-          activeAccount={activeAccount} 
-          onComplete={handleSetupComplete} 
-          onClose={() => navigate("/dashboard")} 
+        <AccountSetupFlow
+          activeAccount={activeAccount}
+          onComplete={handleSetupComplete}
+          onClose={() => navigate("/dashboard")}
         />
       </div>
     );
   }
 
-  // 🌟 THE FIX: Never guess the Ready state. Let the skeleton loader handle the wait.
   const isActuallyReady = activeAccount?.isReady || parseFloat(balances.xlm) > 0;
-  // 🌟 PERFECTED: Locked by the master Zustand boot sequence
   const isDataLoading = isInitialLoad || isContextFetching || isSyncing || !isInitialSyncComplete;
-
-  const displayAccount = useMemo(() => {
-    if (!activeAccount) return null;
-    // Only spoof the sidebar to "Ready" if we mathematically know they have funds
-    if (parseFloat(balances.xlm) > 0 && !activeAccount.isReady) {
-       return { ...activeAccount, isReady: true };
-    }
-    return activeAccount;
-  }, [activeAccount, balances.xlm]);
 
   return (
     <>
-      <DashboardLayout 
+      <DashboardLayout
         onProfileClick={handleProfileClick}
         onLogout={handleLogout}
         onSeeAllAccounts={handleSeeAllAccounts}
         onCreateAccount={() => setIsCreateModalOpen(true)}
         accounts={accounts}
-        activeAccount={displayAccount} // 🌟 Passed the flicker-free account to the sidebar
+        activeAccount={displayAccount}
         onAccountSwitch={handleAccountSwitch}
         onOpenCopilot={() => setIsRadarOpen(true)}
       >
@@ -1104,7 +1096,7 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
           <Route path="/settings" element={<Settings />} />
           <Route path="/balance" element={<BalanceWallet isFetching={isPageLoading} />} />
           <Route path="/payments" element={<Payments />} />
-          <Route path="/accounts" element={<Accounts userId={currentUserId as string} activeAccountId={activeAccount?.id} onAccountSelect={handleAccountSwitch} onClose={() => navigate("/dashboard")} />} />
+          <Route path="/accounts" element={<Accounts userId={currentUserId} activeAccountId={activeAccount?.id} onAccountSelect={handleAccountSwitch} onClose={() => navigate("/dashboard")} />} />
           <Route path="/transactions" element={<TransactionHistory accountId={activeAccount?.id?.toString()} onOpenDeposit={() => setIsDepositModalOpen(true)} onRepeatTransaction={handleRepeatTransaction} isFetching={isPageLoading} />} />
           <Route path="/recipients" element={<RecipientsAddressbook onInitiatePay={handleInitiatePay} isFetching={isPageLoading} />} />
           <Route path="/radar" element={<Radar currentTab={activeTab} />} />
@@ -1119,18 +1111,18 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
                   `Welcome, ${activeAccount?.name?.split(' ')[0] || 'Fren'}`
                 )}
               </h1>
-              
+
               <div className="flex flex-col lg:flex-row lg:justify-between lg:items-center gap-6 mb-10 px-1">
                 <div>
                   <h2 className="text-[20px] font-bold mb-1">Let's get you started.</h2>
                   <p className="text-[#757575] text-[14px]">
-                    {!isActuallyReady 
-                      ? "Set up your on-chain account to access financial tools" 
+                    {!isActuallyReady
+                      ? "Set up your on-chain account to access financial tools"
                       : "Manage your liquidity, track operations, disburse payments and earn."}
                   </p>
                 </div>
-                <button 
-                  onClick={() => navigate(!isActuallyReady ? "/dashboard/setup" : "/dashboard/balance")} 
+                <button
+                  onClick={() => navigate(!isActuallyReady ? "/dashboard/setup" : "/dashboard/balance")}
                   className="bg-black text-white px-5 py-2.5 rounded-[12px] font-bold text-[13px] flex items-center justify-center gap-2 shadow-sm w-full lg:w-auto hover:bg-gray-800 transition-colors"
                 >
                   {!isActuallyReady ? (
@@ -1141,7 +1133,7 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
                 </button>
               </div>
               <hr className="border-[#F0F0EF] mb-12" />
-              
+
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 mb-16 px-1">
                 <div className="lg:col-span-8 relative min-h-[168px]">
                   <h3 className="text-[15px] font-bold mb-6">Learn</h3>
@@ -1167,7 +1159,7 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
                   </div>
                 </div>
               </div>
-              
+
               <div className="flex items-center gap-3 mb-8 px-1">
                 <h3 className="text-[15px] font-bold">Overview</h3>
                 <div className="flex items-center gap-1.5 bg-green-50 px-2 py-0.5 rounded-full border border-green-100">
@@ -1185,14 +1177,14 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
                     <div>
                       <div className="text-[11px] text-[#757575] font-bold uppercase mb-1">Total sent out</div>
                       {isDataLoading ? (
-                         <div className="h-7 w-28 bg-gray-200 animate-pulse rounded-md mt-1"></div>
+                        <div className="h-7 w-28 bg-gray-200 animate-pulse rounded-md mt-1"></div>
                       ) : (
-                         <div className="text-[18px] font-bold text-[#1A1A1A]">${totalSentOut.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                        <div className="text-[18px] font-bold text-[#1A1A1A]">${totalSentOut.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                       )}
                     </div>
                     <div>
                       <div className="text-[11px] text-[#757575] font-bold uppercase mb-1">Total Yield Revenue</div>
-                        {isDataLoading ? (
+                      {isDataLoading ? (
                         <div className="h-7 w-20 bg-gray-200 animate-pulse rounded-md mt-1"></div>
                       ) : (
                         <div className="text-[18px] font-bold text-[#34A853]">+${totalYieldEarned.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
@@ -1201,9 +1193,9 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
                     <div>
                       <div className="text-[11px] text-[#757575] font-bold uppercase mb-1">Average amount</div>
                       {isDataLoading ? (
-                         <div className="h-7 w-24 bg-gray-200 animate-pulse rounded-md mt-1"></div>
+                        <div className="h-7 w-24 bg-gray-200 animate-pulse rounded-md mt-1"></div>
                       ) : (
-                         <div className="text-[18px] font-bold text-[#1A1A1A]">${averageAmount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                        <div className="text-[18px] font-bold text-[#1A1A1A]">${averageAmount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                       )}
                     </div>
                   </div>
@@ -1218,7 +1210,7 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
                         <SparklineChart data={chartData} />
                       )}
                     </div>
-                    
+
                     {!isDataLoading && (
                       <div className="relative z-10 mx-6 pt-1 pb-4 flex justify-between text-[11px] text-[#A3A3A3] font-medium pointer-events-none">
                         <span>{chartData.length > 1 ? new Date(chartData[0].date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : "Origin"}</span>
@@ -1280,28 +1272,28 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
             <p className="text-[14px] text-gray-500 mb-8 leading-relaxed">
               Verification successful. Enter your 6-digit PIN to initialize and secure your institutional USDC account.
             </p>
-            
-            <input 
-              type="password" 
-              maxLength={6} 
+
+            <input
+              type="password"
+              maxLength={6}
               value={pinInput}
               onChange={(e) => {
                 setPinInput(e.target.value.replace(/\D/g, ''));
                 setActivationError("");
               }}
-              placeholder="••••••" 
-              disabled={vaultSetupState !== "idle"} 
+              placeholder="••••••"
+              disabled={vaultSetupState !== "idle"}
               className="w-full bg-[#FAFAFA] border border-[#E8E7E1] rounded-xl px-4 py-4 text-[24px] text-center tracking-[0.3em] font-bold outline-none focus:border-black focus:bg-white transition-all mb-4"
             />
-            
+
             {activationError && <p className="text-red-500 text-[12px] font-bold mb-4">{activationError}</p>}
 
-            <button 
+            <button
               onClick={handleActivateVault}
-              disabled={vaultSetupState !== "idle" || pinInput.length < 6} 
+              disabled={vaultSetupState !== "idle" || pinInput.length < 6}
               className={`w-full h-14 rounded-xl font-bold text-[15px] shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-70 ${
-                vaultSetupState === "success" 
-                  ? "bg-green-500 text-white hover:bg-green-600" 
+                vaultSetupState === "success"
+                  ? "bg-green-500 text-white hover:bg-green-600"
                   : "bg-black text-white hover:bg-gray-800"
               }`}
             >
@@ -1317,14 +1309,14 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
         </div>
       )}
 
-      <CreateAccountModal 
+      <CreateAccountModal
         isOpen={isCreateModalOpen}
-        userId={currentUserId as string}
+        userId={currentUserId}
         onClose={() => setIsCreateModalOpen(false)}
         onSuccess={handleGlobalCreateSuccess}
       />
 
-     <DepositFlow 
+      <DepositFlow
         isOpen={isDepositModalOpen}
         onClose={() => {
           setIsDepositModalOpen(false);
@@ -1332,61 +1324,57 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
         }}
       />
 
-      <WithdrawalFlow 
-        isOpen={isWithdrawalModalOpen} 
-        onClose={() => { 
-          setIsWithdrawalModalOpen(false); 
-          setWithdrawalPrefill(null); 
+      <WithdrawalFlow
+        isOpen={isWithdrawalModalOpen}
+        onClose={() => {
+          setIsWithdrawalModalOpen(false);
+          setWithdrawalPrefill(null);
           window.dispatchEvent(new CustomEvent('agentic_modal_closed'));
-        }} 
+        }}
         prefillData={withdrawalPrefill}
       />
 
-      <PayRequestFlow 
-        isOpen={isPayRequestModalOpen} 
+      <PayRequestFlow
+        isOpen={isPayRequestModalOpen}
         onClose={() => {
           setIsPayRequestModalOpen(false);
           window.dispatchEvent(new CustomEvent('agentic_modal_closed'));
         }}
-        requestId={selectedRequestId}  
+        requestId={selectedRequestId}
       />
-      
+
       {isSendEmailModalOpen && (
         <SendMoneyToEmail
-          onClose={() => { 
-            setIsSendEmailModalOpen(false); 
-            setEmailPrefill(null); 
-            setSendAmountPrefill(""); 
+          onClose={() => {
+            setIsSendEmailModalOpen(false);
+            setEmailPrefill(null);
+            setSendAmountPrefill("");
             window.dispatchEvent(new CustomEvent('agentic_modal_closed'));
           }}
-          prefillEmail={emailPrefill?.details || emailPrefill?.email} 
+          prefillEmail={emailPrefill?.details || emailPrefill?.email}
           prefillAmount={sendAmountPrefill}
         />
       )}
 
-      {/* 🌟 RESTORED: MULTI-LAYOUT COPILOT */}
+      {/* 🌟 MULTI-LAYOUT COPILOT */}
       {isRadarOpen && (
         <div className="fixed inset-0 z-[300] flex justify-end pointer-events-none">
-          
-          {/* 🌟 RESTORED BACKDROP: Sidebar mode gets your exact original dark blur. Floating mode gets NO backdrop on desktop so the dashboard is clickable. */}
           {(radarLayoutMode === 'sidebar' || radarLayoutMode === 'fullpage' || (typeof window !== 'undefined' && window.innerWidth < 1024)) && (
-            <div 
-              className="absolute inset-0 bg-[#0F172A]/20 backdrop-blur-sm animate-in fade-in pointer-events-auto" 
-              onClick={() => setIsRadarOpen(false)} 
+            <div
+              className="absolute inset-0 bg-[#0F172A]/20 backdrop-blur-sm animate-in fade-in pointer-events-auto"
+              onClick={() => setIsRadarOpen(false)}
             />
           )}
 
-          {/* Smart Container */}
-          <div 
+          <div
             className={`bg-white flex flex-col animate-in duration-300 pointer-events-auto overflow-hidden ${
-              radarLayoutMode === 'sidebar' 
-                ? 'relative w-full max-w-xl h-full shadow-2xl border-l border-gray-100 slide-in-from-right rounded-none' 
-              : radarLayoutMode === 'fullpage' 
-                ? 'fixed inset-0 w-full h-[100dvh] z-[400] rounded-none zoom-in-95' 
-              : 'fixed right-4 top-4 bottom-4 lg:top-6 lg:bottom-0 w-[calc(100%-2rem)] lg:w-[380px] rounded-[24px] lg:rounded-b-none lg:rounded-t-[32px] border border-gray-100 lg:border-b-0 shadow-[0_8px_40px_rgba(0,0,0,0.12)] slide-in-from-right-4' 
+              radarLayoutMode === 'sidebar'
+                ? 'relative w-full max-w-xl h-full shadow-2xl border-l border-gray-100 slide-in-from-right rounded-none'
+              : radarLayoutMode === 'fullpage'
+                ? 'fixed inset-0 w-full h-[100dvh] z-[400] rounded-none zoom-in-95'
+              : 'fixed right-4 top-4 bottom-4 lg:top-6 lg:bottom-0 w-[calc(100%-2rem)] lg:w-[380px] rounded-[24px] lg:rounded-b-none lg:rounded-t-[32px] border border-gray-100 lg:border-b-0 shadow-[0_8px_40px_rgba(0,0,0,0.12)] slide-in-from-right-4'
             }`}
           >
-            {/* Drawer Header with Layout Toggles */}
             <div className="px-5 py-3.5 border-b border-[#F0F0EF] flex justify-between items-center bg-white z-10 shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-7 h-7 rounded-full bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center shadow-xs">
@@ -1395,41 +1383,39 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
                 <span className="font-bold text-[14px] text-gray-900 tracking-tight">Radar Copilot</span>
               </div>
 
-              {/* View Toggle Buttons */}
               <div className="flex items-center gap-1 bg-[#F5F4F0] p-1 rounded-lg border border-[#E8E7E1]">
-                <button 
-                  onClick={() => setRadarLayoutMode('sidebar')} 
-                  title="Sidebar (Docked)" 
-                  className={`p-1.5 rounded-md transition-all ${radarLayoutMode==='sidebar' ? 'bg-white shadow-xs text-black font-bold' : 'text-gray-400 hover:text-gray-700'}`}
+                <button
+                  onClick={() => setRadarLayoutMode('sidebar')}
+                  title="Sidebar (Docked)"
+                  className={`p-1.5 rounded-md transition-all ${radarLayoutMode === 'sidebar' ? 'bg-white shadow-xs text-black font-bold' : 'text-gray-400 hover:text-gray-700'}`}
                 >
-                  <PanelRight size={13} strokeWidth={2.5}/>
+                  <PanelRight size={13} strokeWidth={2.5} />
                 </button>
-                <button 
-                  onClick={() => setRadarLayoutMode('floating')} 
-                  title="Floating Card" 
-                  className={`p-1.5 rounded-md transition-all ${radarLayoutMode==='floating' ? 'bg-white shadow-xs text-black font-bold' : 'text-gray-400 hover:text-gray-700'}`}
+                <button
+                  onClick={() => setRadarLayoutMode('floating')}
+                  title="Floating Card"
+                  className={`p-1.5 rounded-md transition-all ${radarLayoutMode === 'floating' ? 'bg-white shadow-xs text-black font-bold' : 'text-gray-400 hover:text-gray-700'}`}
                 >
-                  <Layers size={13} strokeWidth={2.5}/>
+                  <Layers size={13} strokeWidth={2.5} />
                 </button>
-                <button 
-                  onClick={() => setRadarLayoutMode('fullpage')} 
-                  title="Full Screen" 
-                  className={`p-1.5 rounded-md transition-all ${radarLayoutMode==='fullpage' ? 'bg-white shadow-xs text-black font-bold' : 'text-gray-400 hover:text-gray-700'}`}
+                <button
+                  onClick={() => setRadarLayoutMode('fullpage')}
+                  title="Full Screen"
+                  className={`p-1.5 rounded-md transition-all ${radarLayoutMode === 'fullpage' ? 'bg-white shadow-xs text-black font-bold' : 'text-gray-400 hover:text-gray-700'}`}
                 >
-                  <Maximize2 size={13} strokeWidth={2.5}/>
+                  <Maximize2 size={13} strokeWidth={2.5} />
                 </button>
                 <div className="w-px h-3.5 bg-gray-300 mx-0.5" />
-                <button 
-                  onClick={() => setIsRadarOpen(false)} 
-                  title="Close" 
+                <button
+                  onClick={() => setIsRadarOpen(false)}
+                  title="Close"
                   className="p-1.5 hover:bg-red-50 rounded-md transition-colors text-gray-400 hover:text-red-600"
                 >
-                  <X size={14} strokeWidth={2.5}/>
+                  <X size={14} strokeWidth={2.5} />
                 </button>
               </div>
             </div>
 
-            {/* 🌟 Untouched Radar Copilot Mount */}
             <div className="flex-1 overflow-hidden relative bg-white flex flex-col">
               <RadarCopilot currentTab={activeTab} isGlobalDrawer={true} />
             </div>
@@ -1438,12 +1424,11 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
       )}
 
       {/* 🌟 PRIORITY SUPPORT MODAL */}
-      <SupportTicketModal 
-        isOpen={isSupportModalOpen} 
-        onClose={() => setIsSupportModalOpen(false)} 
-        prefilledTxId={supportTxId} 
+      <SupportTicketModal
+        isOpen={isSupportModalOpen}
+        onClose={() => setIsSupportModalOpen(false)}
+        prefilledTxId={supportTxId}
       />
-
     </>
   );
 };

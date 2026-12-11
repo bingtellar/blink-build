@@ -25,6 +25,8 @@
         "@defindex/sdk": "^0.3.0",
         "@neondatabase/serverless": "^1.0.2",
         "@react-oauth/google": "^0.13.5",
+        "@sentry/node": "^11.8.0",
+        "@sentry/profiling-node": "^11.8.0",
         "@stellar/stellar-sdk": "^14.6.1",
         "bcrypt": "^6.0.0",
         "bullmq": "^5.81.2",

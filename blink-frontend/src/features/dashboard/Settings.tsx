@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import { 
   ShieldCheck, 
   Lock, 
@@ -9,7 +9,7 @@ import {
   XCircle,
   Eye,       
   EyeOff,
-  Loader2    // <-- Imported loading spinner
+  Loader2 
 } from "lucide-react";
 
 export const Settings = () => {

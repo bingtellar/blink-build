@@ -1,7 +1,11 @@
+use blink_types::Error;
 use soroban_sdk::{
     auth::{ContractContext, InvokerContractAuthEntry, SubContractInvocation},
     contractclient, Address, Env, IntoVal, Symbol, Val,
 };
+
+const BPS_DENOMINATOR: i128 = 10_000;
+const DEFAULT_MAX_SLIPPAGE_BPS: i128 = 50; // 0.50% max slippage
 
 #[contractclient(name = "DeFindexClient")]
 #[allow(dead_code)]
@@ -23,9 +27,21 @@ pub trait DeFindexTrait {
 pub struct BlinkRouter;
 
 impl BlinkRouter {
-    pub fn deposit_to_pipe(env: &Env, defindex: &Address, asset: &Address, amount: i128) -> i128 {
-        // 🛡️ THE RUST AUTH FIX: Native Soroban Authorization for 3rd-Party Calls
-        // Notice the removed `&` before soroban_sdk::vec!. SDK v20 requires an owned Vec.
+    pub fn deposit_to_pipe(
+        env: &Env,
+        defindex: &Address,
+        asset: &Address,
+        amount: i128,
+    ) -> Result<i128, Error> {
+        if amount <= 0 {
+            return Err(Error::InvalidAmount);
+        }
+
+        let min_deposit = amount
+            .checked_mul(BPS_DENOMINATOR - DEFAULT_MAX_SLIPPAGE_BPS)
+            .ok_or(Error::ArithmeticOverflow)?
+            / BPS_DENOMINATOR;
+
         env.authorize_as_current_contract(soroban_sdk::vec![
             env,
             InvokerContractAuthEntry::Contract(SubContractInvocation {
@@ -34,9 +50,9 @@ impl BlinkRouter {
                     fn_name: Symbol::new(env, "transfer"),
                     args: soroban_sdk::vec![
                         env,
-                        env.current_contract_address().into_val(env), // From: Vault
-                        defindex.clone().into_val(env),               // To: DeFindex
-                        amount.into_val(env),                         // Amount
+                        env.current_contract_address().into_val(env),
+                        defindex.clone().into_val(env),
+                        amount.into_val(env),
                     ],
                 },
                 sub_invocations: soroban_sdk::vec![env],
@@ -47,26 +63,36 @@ impl BlinkRouter {
 
         let res = df_client.deposit(
             &soroban_sdk::vec![env, amount],
-            &soroban_sdk::vec![env, 0],
+            &soroban_sdk::vec![env, min_deposit],
             &env.current_contract_address(),
             &true,
         );
-        res.1
+
+        let shares = res.1;
+        if shares <= 0 {
+            return Err(Error::SlippageExceeded);
+        }
+
+        Ok(shares)
     }
 
-    pub fn unwind_and_settle(env: &Env, defindex: &Address, _share_token: &Address, shares: i128) {
+    pub fn unwind_and_settle(
+        env: &Env,
+        defindex: &Address,
+        _share_token: &Address,
+        shares: i128,
+        min_out: i128,
+    ) {
         if shares <= 0 {
             return;
         }
 
-        // The DeFindex Vault IS the dfToken contract. When BlinkVault calls withdraw(),
-        // BlinkVault is the immediate caller. DeFindex's internal `require_auth` on the caller
-        // succeeds automatically. No authorize_as_current_contract needed here.
+        let safe_min_out = if min_out < 0 { 0 } else { min_out };
         let df_client = DeFindexClient::new(env, defindex);
 
         df_client.withdraw(
             &shares,
-            &soroban_sdk::vec![env, 0],
+            &soroban_sdk::vec![env, safe_min_out],
             &env.current_contract_address(),
         );
     }

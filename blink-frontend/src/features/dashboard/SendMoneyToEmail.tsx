@@ -20,7 +20,8 @@ import {
 import { useStore } from "../../store/useStore";
 
 import { EscrowService } from "../../services/EscrowService";
-import { rpc, Keypair, TransactionBuilder, Networks, Contract, nativeToScVal, xdr, Address, Account, Horizon } from "@stellar/stellar-sdk";
+import { rpc, Keypair, TransactionBuilder, Contract, nativeToScVal, xdr, Address, Account } from "@stellar/stellar-sdk";
+import { NETWORK_PASSPHRASE, createHorizonServer, createSorobanServer } from "../../config/stellar";
 import { LocalCryptoUtil } from "../../utils/LocalCryptoUtil";
 import { useYieldOracle } from '../../hooks/useYieldOracle';
 import { api } from "../../lib/api"; 
@@ -331,9 +332,8 @@ export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startIn
 
   const checkParadox = (claimStr?: string | null, dueStr?: string | null) => {
     if (dueStr) {
-      // 🛡️ THE FIX: Treat Due Date as the very end of the day (23:59:59)
-      // This prevents false "paradox" errors if Claim and Due dates are on the same day.
-      const dDate = new Date(`${dueStr}T23:59:59`).getTime();
+      const cleanDueDate = dueStr.split("T")[0];
+      const dDate = new Date(`${cleanDueDate}T23:59:59`).getTime();
       const today = new Date().getTime();
 
       if (!isNaN(dDate) && dDate < today) return true;
@@ -784,15 +784,9 @@ export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startIn
          throw new Error("Incorrect PIN. Invalid key returned.");
       }
 
-      // 🌟 DYNAMIC NETWORK ROUTING
-      const isMainnet = import.meta.env.VITE_STELLAR_NETWORK === 'mainnet';
-      const horizonUrl = isMainnet ? "https://horizon.stellar.org/" : "https://horizon-testnet.stellar.org/";
-      const sorobanUrl = isMainnet ? "https://mainnet.sorobanrpc.com/" : "https://soroban-testnet.stellar.org/";
-      const currentNetwork = isMainnet ? Networks.PUBLIC : Networks.TESTNET;
-
       const userKeypair = Keypair.fromSecret(rawSecretKey);
-      const sorobanServer = new rpc.Server(sorobanUrl); 
-      const horizonServer = new Horizon.Server(horizonUrl);
+      const sorobanServer = createSorobanServer();
+      const horizonServer = createHorizonServer();
 
       setDeployStep("Fetching Contract Args...");
       
@@ -871,7 +865,7 @@ export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startIn
         ]);
 
         const simAccount = new Account(userKeypair.publicKey(), currentSeq.toString());
-        const tx = new TransactionBuilder(simAccount, { fee: "1000000", networkPassphrase: currentNetwork })
+        const tx = new TransactionBuilder(simAccount, { fee: "1000000", networkPassphrase: NETWORK_PASSPHRASE })
           .addOperation(factory.call("deploy_escrow", 
               nativeToScVal(Buffer.from(args.vaultWasmHash, "hex"), { type: 'bytes' }), 
               nativeToScVal(Buffer.from(deploySalt), { type: 'bytes' }), 
@@ -963,7 +957,7 @@ export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startIn
 
         await EscrowService.submitSponsoredTx(finalClaimId, singleData.signedXdr);
         
-        const FRONTEND_URL = import.meta.env.VITE_FRONTEND_URL || "http://localhost:5173";
+        const FRONTEND_URL = (import.meta.env.VITE_FRONTEND_URL || window.location.origin).replace(/\/+$/, "");
         displayLink = `${FRONTEND_URL}/claim/${finalClaimId}`;
       }
 
@@ -1837,7 +1831,8 @@ export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startIn
                   {groupRecipients.map((recipient) => {
                     const rowYield = calculateYieldData(
                       recipient.amount,
-                      recipient.dueDate
+                      recipient.dueDate,
+                      SYSTEM_APY
                     );
                     const hasRowParadox = checkParadox(
                       recipient.claimableAfter,

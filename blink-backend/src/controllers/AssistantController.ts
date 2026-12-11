@@ -7,12 +7,13 @@ import { transactions, escrows, paymentRequests, subAccounts, users } from '../s
 import { eq, and, sql, or, inArray, gte, lte, desc } from 'drizzle-orm';
 import { DefindexSDK, SupportedNetworks } from '@defindex/sdk';
 import Groq, { toFile } from "groq-sdk";
+import { IS_MAINNET } from '../config/stellar';
 
-// 🌟 INITIALIZE GROQ
+// INITIALIZE GROQ
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY || 'dummy_key' });
 
 // =========================================================================
-// 🌟 IN-MEMORY DEFINDEX APY CACHE 
+// IN-MEMORY DEFINDEX APY CACHE 
 // Prevents API throttling, guarantees <10ms responses, and prevents memory leaks
 // =========================================================================
 let cachedApy: { value: number; timestamp: number; source: string } = {
@@ -28,49 +29,53 @@ const getLiveDefindexApy = async (): Promise<{ apy: number; source: string }> =>
     return { apy: cachedApy.value, source: cachedApy.source };
   }
 
-  let timeoutId: NodeJS.Timeout | undefined;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
   try {
+    const apiKey = process.env.DEFINDEX_API_KEY;
+    const vaultAddress = process.env.DEFINDEX_VAULT_ADDRESS;
+    if (!apiKey || !vaultAddress) {
+      throw new Error("Missing DEFINDEX_API_KEY or DEFINDEX_VAULT_ADDRESS");
+    }
+
     const defindexSdk = new DefindexSDK({
-      apiKey: process.env.DEFINDEX_API_KEY || 'demo_key',
+      apiKey,
       baseUrl: process.env.DEFINDEX_API_URL || 'https://api.defindex.io'
     });
 
-    const strategyAddress = process.env.DEFINDEX_STRATEGY_ADDRESS;
-    if (!strategyAddress) throw new Error("Missing Strategy Address");
-
-    // 🛡️ CRITICAL FIX: Memory-safe timeout to prevent UnhandledPromiseRejection crashes
-    const apyPromise = defindexSdk.getVaultAPY(strategyAddress, SupportedNetworks.TESTNET);
+    const defindexNetwork = IS_MAINNET ? SupportedNetworks.MAINNET : SupportedNetworks.TESTNET;
+    const apyPromise = defindexSdk.getVaultAPY(vaultAddress, defindexNetwork);
     const timeoutPromise = new Promise((_, reject) => {
-        timeoutId = setTimeout(() => reject(new Error("DeFindex Timeout")), 1500);
+      timeoutId = setTimeout(() => reject(new Error("DeFindex Timeout")), 3500);
     });
 
     const apyData: any = await Promise.race([apyPromise, timeoutPromise]);
-    
-    // Disarm the time bomb if the API wins the race
-    if (timeoutId) clearTimeout(timeoutId); 
+    const rawApy = apyData?.apyPercent ?? apyData?.apy;
+    const parsedApy = Number(rawApy);
 
-    const realApy = apyData?.apyPercent || apyData?.apy;
-
-    if (realApy && Number(realApy) > 0) {
+    if (Number.isFinite(parsedApy) && parsedApy > 0) {
       cachedApy = {
-        value: parseFloat(realApy.toString()) / 100,
+        value: parsedApy / 100,
         timestamp: now,
         source: 'Live DeFindex / Blend Oracle'
       };
       return { apy: cachedApy.value, source: cachedApy.source };
     }
-  } catch (err) {
-    // Clear the timeout even if the API throws a real error
-    if (timeoutId) clearTimeout(timeoutId); 
-    // Fails silently; will rely on the 13.12% fallback below
+  } catch {
+    // Falls back to stale live cache or static benchmark below
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+
+  if (cachedApy.timestamp !== 0) {
+    return { apy: cachedApy.value, source: cachedApy.source };
   }
 
   return { apy: 0.1312, source: 'DeFindex Benchmark' };
 };
 
 // =========================================================================
-// 🌟 IN-MEMORY LIVE FX ORACLE (BINGTELLAR B2B SYNCED)
+// IN-MEMORY LIVE FX ORACLE (BINGTELLAR B2B SYNCED)
 // Ensures 100% rate parity between Radar Copilot and FiatController modals.
 // =========================================================================
 interface FxCorridor {
@@ -181,8 +186,8 @@ export const AssistantController = {
         model: "whisper-large-v3",
         response_format: "json",
         language: "en",
-        temperature: 0, // 🌟 Enforces strict, deterministic accuracy (kills hallucinations)
-        prompt: "Blink, Bingtellar, Joshua Tebepina, Stellar, Soroban, USDC, USDT, DeFindex, Blend Capital, escrow, treasury, yield, payments, cashflow, off-ramp, transfer, disbursement, payroll, balance.", // 🌟 Context priming
+        temperature: 0, // Enforces strict, deterministic accuracy (kills hallucinations)
+        prompt: "Blink, Bingtellar, Joshua Tebepina, Stellar, Soroban, USDC, USDT, DeFindex, Blend Capital, escrow, treasury, yield, payments, cashflow, off-ramp, transfer, disbursement, payroll, balance.", //Context priming
       });
 
       return res.json({ transcript: transcription.text });
@@ -2427,7 +2432,7 @@ You MUST return ONLY a strictly valid JSON object. The "answer" value MUST be a 
           const timePhrase = timeContext === "all time" ? "in your records" : `for **${timeContext}**`;
           const entityLabel = entityType.replace('_', ' ') + 's';
 
-          const explorerNetwork = process.env.NODE_ENV === 'production' ? 'public' : 'testnet';
+          const explorerNetwork = IS_MAINNET ? 'public' : 'testnet';
 
           // =========================================================================
           // PATH A: SMART CONTRACT ESCROWS 

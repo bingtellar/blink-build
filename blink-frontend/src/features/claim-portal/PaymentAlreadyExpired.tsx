@@ -1,6 +1,6 @@
-import React, { useMemo } from "react";
+import { useMemo } from "react";
 import { X, Link2Off, Calendar } from "lucide-react";
-import { EscrowPayment } from "./ClaimPage"; // 🌟 Cleaned up import
+import { EscrowPayment } from "./ClaimPage";
 
 interface PaymentAlreadyExpiredProps {
   paymentData?: EscrowPayment | null; 

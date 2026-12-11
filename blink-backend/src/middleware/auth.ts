@@ -1,26 +1,58 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 
-export const authenticateToken = (req: Request, res: Response, next: NextFunction) => {
-  // 🌟 THE UPGRADE: Handle Cookies (Web), Bearer Tokens (Mobile/API), AND Query Strings (SSE Streams)
-  const token = 
-      req.cookies?.bingtellar_jwt || 
-      req.headers.authorization?.split(' ')[1] || 
-      (req.query.token as string); // <--- THIS ENABLES THE REAL-TIME SSE CONNECTION
+function extractHeaderOrCookieToken(req: Request): string | undefined {
+  const cookieToken = req.cookies?.bingtellar_jwt;
+  if (cookieToken) return cookieToken;
 
-  if (!token) {
-    return res.status(401).json({ error: "Access denied. No session token provided." });
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
   }
 
+  return undefined;
+}
+
+function verifyAndAttachUser(token: string, req: Request, res: Response, next: NextFunction) {
   try {
     const secret = process.env.JWT_SECRET;
     if (!secret) throw new Error("JWT_SECRET is missing");
 
     const decoded = jwt.verify(token, secret);
-    (req as any).user = decoded; // Attach the user payload to the request
-    
-    next(); // Pass control to the next route handler
-  } catch (error) {
+    (req as any).user = decoded;
+    return next();
+  } catch {
     return res.status(403).json({ error: "Session expired or invalid. Please log in again." });
   }
+}
+
+/**
+ * Standard REST authentication middleware.
+ * Accepts ONLY HttpOnly cookies (`bingtellar_jwt`) or `Authorization: Bearer` headers.
+ * NEVER accepts query-string tokens.
+ */
+export const authenticateToken = (req: Request, res: Response, next: NextFunction) => {
+  const token = extractHeaderOrCookieToken(req);
+
+  if (!token) {
+    return res.status(401).json({ error: "Access denied. No session token provided." });
+  }
+
+  return verifyAndAttachUser(token, req, res, next);
+};
+
+/**
+ * Dedicated SSE authentication middleware.
+ * Mount ONLY on EventSource stream endpoints (e.g., GET /api/events/stream).
+ */
+export const authenticateSseToken = (req: Request, res: Response, next: NextFunction) => {
+  const token =
+    extractHeaderOrCookieToken(req) ||
+    (typeof req.query.token === 'string' ? req.query.token : undefined);
+
+  if (!token) {
+    return res.status(401).json({ error: "Access denied. No stream token provided." });
+  }
+
+  return verifyAndAttachUser(token, req, res, next);
 };

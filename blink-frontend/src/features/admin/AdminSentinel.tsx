@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { ShieldAlert, Activity, Lock, Unlock, Server, AlertOctagon, RefreshCw } from 'lucide-react';
+import { Activity, Lock, Unlock, Server, AlertOctagon, RefreshCw } from 'lucide-react';
 import { adminApi as api } from "../../lib/api";
 import toast from "react-hot-toast";
 
@@ -17,7 +17,7 @@ const FALLBACK_TELEMETRY = {
 
 export const AdminSentinel = () => {
     const [metrics, setMetrics] = useState<any>(FALLBACK_TELEMETRY);
-    const [isLoading, setIsLoading] = useState(false);
+    const [, setIsLoading] = useState(false);
     const [isArmingSwitch, setIsArmingSwitch] = useState(false);
     const [isArmingResume, setIsArmingResume] = useState(false);
     const [isExecuting, setIsExecuting] = useState(false);

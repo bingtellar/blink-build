@@ -7,7 +7,24 @@ if (typeof window.global === "undefined") {
   window.global = window;
 }
 
-// 3. Load the rest of the React App
+// 🚀 3. INITIALIZE SENTRY (Before React loads)
+import * as Sentry from "@sentry/react";
+
+Sentry.init({
+  dsn: import.meta.env.VITE_SENTRY_DSN,
+  integrations: [
+    Sentry.browserTracingIntegration(),
+    Sentry.replayIntegration(),
+  ],
+  // Capture 100% of transactions
+  tracesSampleRate: 1.0, 
+  // Capture 10% of standard sessions, but 100% of sessions with an error
+  replaysSessionSampleRate: 0.1, 
+  replaysOnErrorSampleRate: 1.0, 
+});
+
+
+// 4. Load the rest of the React App
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App.tsx";

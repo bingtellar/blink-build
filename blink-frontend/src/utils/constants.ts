@@ -184,20 +184,26 @@ export const CRYPTO_NETWORKS = [
   { name: "Binance Smart Chain (BEP20)", icon: "https://raw.githubusercontent.com/trustwallet/assets/master/blockchains/smartchain/info/logo.png" },
 ];
 
-// 🌟 PRODUCTION FIX 2: Dynamic Treasury Routing
+// PRODUCTION FIX 2: Dynamic Treasury Routing (Zero Dummy Fallbacks)
 export const getNetworkDetails = (network: string) => {
   switch (network) {
-    case "Stellar": return { 
-      address: import.meta.env.VITE_TREASURY_STELLAR || "GBDUOPWKWG263435WXYZ1234567890ABCDEFGH73Y2", 
-      memo: import.meta.env.VITE_TREASURY_STELLAR_MEMO || "1029384756" 
-    };
-    case "Solana": return { 
-      address: import.meta.env.VITE_TREASURY_SOLANA || "HN7cABqLq46Es1xyz9Xpqw234567890abcdefghij", 
-      memo: null 
-    };
-    default: return { 
-      address: import.meta.env.VITE_TREASURY_EVM || "0x71C7656ec7ab88b098defB751B7401B5f6d8976F", 
-      memo: null 
-    };
+    case "Stellar":
+      return {
+        address:
+          import.meta.env.VITE_TREASURY_STELLAR ||
+          import.meta.env.VITE_TREASURY_ADDRESS ||
+          "",
+        memo: import.meta.env.VITE_TREASURY_STELLAR_MEMO || null,
+      };
+    case "Solana":
+      return {
+        address: import.meta.env.VITE_TREASURY_SOLANA || "",
+        memo: null,
+      };
+    default:
+      return {
+        address: import.meta.env.VITE_TREASURY_EVM || "",
+        memo: null,
+      };
   }
 };
