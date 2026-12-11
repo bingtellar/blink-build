@@ -31,8 +31,6 @@ const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:3001/api";
 
 const QUICK_AMOUNTS = ["50", "100", "200", "500", "1,000"];
 
-// const SYSTEM_APY = 0.13; 
-
 type Step = 1 | 2 | 3;
 type UploadState = "idle" | "uploading" | "success";
 
@@ -117,10 +115,10 @@ const formatYieldDate = (dateStr?: string | null) => {
 const calculateYieldData = (
   amountStr?: string | null,
   dueDateStr?: string | null,
-  apyRate: number = 0.13 // 🌟 NEW: Pass the rate dynamically
+  apyRate: number = 0
 ) => {
   const amount = parseFloat(amountStr?.replace(/,/g, "") || "") || 0;
-  if (amount <= 0) return null;
+  if (amount <= 0 || !apyRate || apyRate <= 0) return null;
 
   const dailyYield = (amount * apyRate) / 365;
   const weeklyYield = (amount * apyRate) / 52;
@@ -176,7 +174,7 @@ const sanitizeBlockchainError = (errorMsg: string): string => {
 export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startInBulkMode }: SendMoneyProps) => {
   // Fetch live yield from the backend Oracle
   const { apy, isLoading: isYieldLoading } = useYieldOracle();
-  const SYSTEM_APY = apy / 100; // Convert 6.15 to 0.0615 for the math functions
+  const SYSTEM_APY = apy !== null ? apy / 100 : 0; // Convert live APY % to decimal; 0 while syncing
 
   // 🌟 PERFECTED: Rely strictly on the globally locked Zustand state
   const activeAccount = useStore((state: any) => state.activeAccount);
@@ -467,7 +465,7 @@ export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startIn
     }
 
     return { hasDueDates: false, daily: dailyYield.toFixed(4), weekly: weeklyYield.toFixed(4) };
-  }, [finalTotalAmount, dueDate, effectiveDueDate, groupRecipients]);
+  }, [finalTotalAmount, dueDate, effectiveDueDate, groupRecipients, SYSTEM_APY]);
 
   const renderContextAwareText = (amountObj: any, dateStr?: string | null, isTwoLines: boolean = false) => {
     if (amountObj?.totalEarned && dateStr) {
@@ -1437,21 +1435,25 @@ export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startIn
                           )}
                         <div>
                         <p className="text-[12px] font-bold text-[#1A1A1A] mb-0.5 flex items-center gap-2">
-                        Yield Alert 
+                        Yield Alert
                           {isYieldLoading ? (
                             <span className="w-12 h-3 bg-[#C6F6D5] animate-pulse rounded"></span>
-                            ) : (
+                          ) : apy !== null ? (
                             <span className="text-[#34A853]">({apy}% APY)</span>
+                          ) : (
+                            <span className="text-[#34A853]">(Variable APY · syncing)</span>
                           )}
                         </p>
                         <p className="text-[11px] text-[#34A853] font-medium">
                             {isYieldLoading ? (
-                             "Calculating real-time market yield..."
-                              ) : (
+                              "Calculating real-time market yield..."
+                            ) : apy !== null ? (
                               renderContextAwareText(
                                 aggregatedYieldData,
                                 aggregatedYieldData.formattedDate
                               )
+                            ) : (
+                              "Funds earn live variable yield on DeFindex via Blend while in escrow."
                             )}
                           </p>
                         </div>
@@ -1705,10 +1707,14 @@ export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startIn
                     })}
                   </div>
                   <div className="text-[12px] font-medium text-[#34A853] mt-2 text-center">
-                    {renderContextAwareText(
-                      aggregatedYieldData,
-                      aggregatedYieldData.formattedDate,
-                      true
+                    {apy !== null ? (
+                      renderContextAwareText(
+                        aggregatedYieldData,
+                        aggregatedYieldData.formattedDate,
+                        true
+                      )
+                    ) : (
+                      "Earning live variable yield on DeFindex via Blend"
                     )}
                   </div>
                 </div>

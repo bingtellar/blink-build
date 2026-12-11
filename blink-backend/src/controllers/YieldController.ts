@@ -7,7 +7,6 @@ const STROOPS_PER_USDC = 10_000_000;
 const CACHE_TTL_MS = 60_000; // 60s in-memory cache to protect DeFindex API quota
 const REQUEST_TIMEOUT_MS = 4_000;
 const BLINK_PLATFORM_FEE_PERCENT = "5.0"; // Matches BlinkFactory platform_fee_bps = 500
-const FALLBACK_APY_PERCENT = 13.12;
 
 const DEFINDEX_NETWORK = IS_MAINNET ? SupportedNetworks.MAINNET : SupportedNetworks.TESTNET;
 
@@ -16,7 +15,7 @@ let cachedMetrics: { data: YieldMetricsPayload; expiresAt: number } | null = nul
 interface YieldMetricsPayload {
   asset: string;
   protocol: string;
-  apy: number;
+  apy: number | null;
   tvl: number;
   platformFeePercent: string;
   vaultFeePercent: string;
@@ -113,12 +112,13 @@ export const YieldController = {
         throw new Error(`Both DeFindex endpoints failed. APY: ${apyErr} | Info: ${infoErr}`);
       }
 
-      // Prefer /vault/{id}/apy, then vaultInfo.apy, then safe fallback if brand-new vault has no history yet
+      // Prefer /vault/{id}/apy, then vaultInfo.apy; never fabricate a fallback APY
       const parsedApy =
         parseFiniteNumber(apyData?.apyPercent) ??
         parseFiniteNumber(apyData?.apy) ??
         parseFiniteNumber(vaultInfo?.apy);
 
+      const liveApy = parsedApy !== null ? Number(parsedApy.toFixed(2)) : null;
       const liveTvl = extractTvlUsdc(vaultInfo);
 
       const rawVaultFeeBps = parseFiniteNumber(vaultInfo?.feesBps?.vaultFee);
@@ -127,12 +127,12 @@ export const YieldController = {
       const data: YieldMetricsPayload = {
         asset: "USDC",
         protocol: "DeFindex via Blend",
-        apy: parsedApy !== null ? Number(parsedApy.toFixed(2)) : FALLBACK_APY_PERCENT,
+        apy: liveApy,
         tvl: liveTvl !== null ? liveTvl : 0,
         platformFeePercent: BLINK_PLATFORM_FEE_PERCENT,
         vaultFeePercent,
         network: IS_MAINNET ? 'mainnet' : 'testnet',
-        isLive: true,
+        isLive: liveApy !== null,
         lastUpdated: new Date().toISOString(),
       };
 
@@ -156,8 +156,8 @@ export const YieldController = {
         success: true,
         data: {
           asset: "USDC",
-          protocol: "DeFindex (Fallback)",
-          apy: FALLBACK_APY_PERCENT,
+          protocol: "DeFindex via Blend",
+          apy: null,
           tvl: 0,
           platformFeePercent: BLINK_PLATFORM_FEE_PERCENT,
           vaultFeePercent: "0.0",

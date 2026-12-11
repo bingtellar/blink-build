@@ -10,7 +10,7 @@ const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:3001/api";
 
 interface AcceptPaymentProps {
   paymentData: EscrowPayment;
-  apy?: number;
+  apy?: number | null;
   onSuccess: (updatedData: EscrowPayment) => void;
 }
 
@@ -84,7 +84,7 @@ const PROVIDERS: Record<string, {name: string, code?: string}[]> = {
   external_wallet: [{name: "Stellar"}, {name: "Ethereum (ERC20)"}, {name: "Solana"}, {name: "Polygon"}, {name: "Base"}],
 };
 
-export const AcceptPayment = ({ paymentData, apy = 13.00, onSuccess }: AcceptPaymentProps) => {
+export const AcceptPayment = ({ paymentData, apy = null, onSuccess }: AcceptPaymentProps) => {
   const [currentStep, setCurrentStep] = useState<"form" | "success">("form");
   const [isOtpModalOpen, setIsOtpModalOpen] = useState(false);
   const [isLoadingClaim, setIsLoadingClaim] = useState(false);
@@ -1165,7 +1165,9 @@ export const AcceptPayment = ({ paymentData, apy = 13.00, onSuccess }: AcceptPay
                 </div>
                 <div className="flex justify-between items-center text-[13px]">
                   <span className="text-[#4B5563]">Live market APY</span>
-                  <span className="font-semibold text-[#059669] bg-[#D1FADF] px-1.5 py-0.5 rounded">{apy}%</span>
+                  <span className="font-semibold text-[#059669] bg-[#D1FADF] px-1.5 py-0.5 rounded whitespace-nowrap">
+                    {apy !== null && apy !== undefined ? `${apy}%` : "Variable"}
+                  </span>
                 </div>
                 <div className="flex justify-between items-center text-[13px]">
                   <span className="text-[#4B5563]">Time in escrow</span>
