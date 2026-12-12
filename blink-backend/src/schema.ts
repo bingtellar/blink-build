@@ -327,3 +327,35 @@ export const supportTickets = pgTable('support_tickets', {
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 });
+
+// --- 12. SOROBAN ESCROW EVENT INDEXER (SCF DELIVERABLE 4) ---
+export const onchainEscrowEvents = pgTable("onchain_escrow_events", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  eventId: varchar("event_id", { length: 128 }).notNull().unique(),
+  txHash: varchar("tx_hash", { length: 128 }).notNull(),
+  ledger: integer("ledger").notNull(),
+  ledgerClosedAt: timestamp("ledger_closed_at").notNull(),
+  contractId: varchar("contract_id", { length: 64 }).notNull(),
+  contractType: varchar("contract_type", { length: 24 }).notNull(), // 'factory' | 'vault'
+  eventName: varchar("event_name", { length: 64 }).notNull(),       // EscrowCreated | EscrowClaimed | EscrowCancelled | EscrowReclaimed | ConfigUpdated | ...
+  rawTopic: varchar("raw_topic", { length: 64 }).notNull(),
+  actorAddress: varchar("actor_address", { length: 64 }),
+  amountUsdc: varchar("amount_usdc", { length: 32 }),
+  feeUsdc: varchar("fee_usdc", { length: 32 }),
+  claimId: varchar("claim_id", { length: 64 }),
+  payload: jsonb("payload").default({}).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  ledgerIdx: index("onchain_events_ledger_idx").on(table.ledger),
+  eventNameIdx: index("onchain_events_name_idx").on(table.eventName),
+  contractIdx: index("onchain_events_contract_idx").on(table.contractId),
+  txHashIdx: index("onchain_events_tx_idx").on(table.txHash),
+}));
+
+export const indexerCursors = pgTable("indexer_cursors", {
+  indexerName: varchar("indexer_name", { length: 64 }).primaryKey(),
+  lastLedger: integer("last_ledger").notNull(),
+  eventsIndexed: integer("events_indexed").default(0).notNull(),
+  lastError: text("last_error"),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});

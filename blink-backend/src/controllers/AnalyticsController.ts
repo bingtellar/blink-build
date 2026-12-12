@@ -1,9 +1,11 @@
 // src/controllers/AnalyticsController.ts
 import { Request, Response } from 'express';
 import { db } from '../db';
-import { transactions, escrows, users } from '../schema';
+import { transactions, escrows, users, onchainEscrowEvents, indexerCursors } from '../schema';
 import { eq, and, sql, desc, gte, lte, inArray, or } from 'drizzle-orm';
 import { logger } from '../logger';
+import { EscrowEventIndexer } from '../services/EscrowEventIndexer';
+import { IS_MAINNET } from '../config/stellar';
 
 export const AnalyticsController = {
 
@@ -274,6 +276,124 @@ export const AnalyticsController = {
     } catch (error: any) {
       logger.error({ err: error }, "Failed to generate Radar Insights");
       res.status(500).json({ error: "Failed to load analytics engine." });
+    }
+  },
+
+  getOnChainEvents: async (req: Request, res: Response) => {
+    try {
+      const eventNameFilter = req.query.eventName ? String(req.query.eventName).trim() : null;
+      const contractFilter = req.query.contractId ? String(req.query.contractId).trim() : null;
+      const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
+
+      const conditions = [];
+      if (eventNameFilter && eventNameFilter !== "ALL") {
+        if (eventNameFilter === "Reverted") {
+          conditions.push(inArray(onchainEscrowEvents.eventName, ["EscrowReclaimed", "AdminCancelled", "AdminClawback"]));
+        } else {
+          conditions.push(eq(onchainEscrowEvents.eventName, eventNameFilter));
+        }
+      }
+      if (contractFilter) {
+        conditions.push(eq(onchainEscrowEvents.contractId, contractFilter));
+      }
+
+      const [events, allCounts, cursorRows, trackedVaultsRes] = await Promise.all([
+        db
+          .select()
+          .from(onchainEscrowEvents)
+          .where(conditions.length > 0 ? and(...conditions) : undefined)
+          .orderBy(desc(onchainEscrowEvents.ledger), desc(onchainEscrowEvents.createdAt))
+          .limit(limit),
+        db
+          .select({
+            eventName: onchainEscrowEvents.eventName,
+            count: sql<number>`COUNT(*)::int`,
+            volumeUsdc: sql<number>`COALESCE(SUM(NULLIF(${onchainEscrowEvents.amountUsdc}, '')::numeric), 0)::float`,
+            feesUsdc: sql<number>`COALESCE(SUM(NULLIF(${onchainEscrowEvents.feeUsdc}, '')::numeric), 0)::float`,
+          })
+          .from(onchainEscrowEvents)
+          .groupBy(onchainEscrowEvents.eventName),
+        db
+          .select()
+          .from(indexerCursors)
+          .where(eq(indexerCursors.indexerName, "blink_escrow_indexer"))
+          .limit(1),
+        db
+          .select({ count: sql<number>`COUNT(*)::int` })
+          .from(escrows)
+          .where(sql`${escrows.contractId} LIKE 'C%' AND LENGTH(${escrows.contractId}) = 56`),
+      ]);
+
+      const countMap: Record<string, number> = {};
+      let totalEvents = 0;
+      let totalVolumeUsdc = 0;
+      let totalFeesUsdc = 0;
+
+      for (const row of allCounts) {
+        countMap[row.eventName] = row.count;
+        totalEvents += row.count;
+        if (["VaultInitialized", "EscrowClaimed"].includes(row.eventName)) {
+          totalVolumeUsdc += row.volumeUsdc || 0;
+        }
+        totalFeesUsdc += row.feesUsdc || 0;
+      }
+
+      const cursor = cursorRows[0] || null;
+      const latestRpcLedger = EscrowEventIndexer.getLatestRpcLedger();
+      const lagLedgers = cursor && latestRpcLedger > 0 ? Math.max(0, latestRpcLedger - cursor.lastLedger) : 0;
+      const explorerBase = IS_MAINNET
+        ? "https://stellar.expert/explorer/public"
+        : "https://stellar.expert/explorer/testnet";
+
+      return res.json({
+        success: true,
+        network: IS_MAINNET ? "mainnet" : "testnet",
+        factoryContractId: process.env.BLINK_FACTORY_CONTRACT_ID || process.env.FACTORY_CONTRACT_ID || null,
+        indexer: {
+          status: cursor?.lastError ? "degraded" : cursor ? "synced" : "initializing",
+          lastLedger: cursor?.lastLedger || 0,
+          latestRpcLedger,
+          lagLedgers,
+          trackedVaults: trackedVaultsRes[0]?.count || 0,
+          eventsIndexed: cursor?.eventsIndexed || totalEvents,
+          lastError: cursor?.lastError || null,
+          updatedAt: cursor?.updatedAt || null,
+        },
+        summary: {
+          totalEvents,
+          EscrowCreated: countMap["EscrowCreated"] || 0,
+          VaultInitialized: countMap["VaultInitialized"] || 0,
+          EscrowClaimed: countMap["EscrowClaimed"] || 0,
+          EscrowCancelled: countMap["EscrowCancelled"] || 0,
+          Reverted:
+            (countMap["EscrowReclaimed"] || 0) +
+            (countMap["AdminCancelled"] || 0) +
+            (countMap["AdminClawback"] || 0),
+          ConfigUpdated: countMap["ConfigUpdated"] || 0,
+          totalVolumeUsdc: Number(totalVolumeUsdc.toFixed(7)),
+          totalFeesUsdc: Number(totalFeesUsdc.toFixed(7)),
+          byEvent: countMap,
+        },
+        events: events.map((e) => ({
+          ...e,
+          txExplorerUrl: e.txHash ? `${explorerBase}/tx/${e.txHash}` : null,
+          contractExplorerUrl: `${explorerBase}/contract/${e.contractId}`,
+        })),
+      });
+    } catch (error: any) {
+      logger.error({ err: error?.message || error }, "[Analytics] Failed to query on-chain escrow events");
+      return res.status(500).json({ success: false, error: "Failed to load on-chain escrow events." });
+    }
+  },
+
+  resyncOnChainEvents: async (req: Request, res: Response) => {
+    try {
+      const lookback = Math.min(50_000, Math.max(100, Number(req.body?.lookbackLedgers || 17_000)));
+      const result = await EscrowEventIndexer.forceBackfill(lookback);
+      return res.json({ success: true, ...result });
+    } catch (error: any) {
+      logger.error({ err: error?.message || error }, "[Analytics] Forced resync failed");
+      return res.status(500).json({ success: false, error: error?.message || "Resync failed" });
     }
   }
 };

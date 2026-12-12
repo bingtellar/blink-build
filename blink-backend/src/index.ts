@@ -39,7 +39,7 @@ import { eq, desc, sql, or, and, ilike } from 'drizzle-orm';
 import { logger } from './logger';
 import { validate } from './validate';
 import { authenticateToken, authenticateSseToken } from './middleware/auth';
-import { authRateLimiter } from './middleware/rateLimiter';
+import { authRateLimiter, pollingLimiter } from './middleware/rateLimiter';
 import { extractTrueIp } from './utils/security.userIP';
 
 import airdropRouter from './routes/airdrop';
@@ -66,6 +66,8 @@ import { templates } from './utils/emailTemplates';
 import { provisionAdmin, finalizeAdminSetup, upgradeAdminClearance, getAdminTeam, revokeAdminClearance } from './controllers/admin.controller';
 import { YieldController } from './controllers/YieldController';
 import { startYieldMonitor } from './workers/yieldMonitor';
+import { EscrowEventIndexer } from './services/EscrowEventIndexer';
+import { AnalyticsController } from './controllers/AnalyticsController';
 
 // 🛡️ CRITICAL: Hard stop if JWT Secret is missing
 if (!process.env.JWT_SECRET) {
@@ -130,6 +132,8 @@ const limiter = rateLimit({
     return (
       req.path === '/admin/treasury/onchain-truth' ||
       cleanPath === '/api/admin/treasury/onchain-truth' ||
+      req.path === '/analytics/onchain-events' ||
+      cleanPath === '/api/analytics/onchain-events' ||
       req.path.startsWith('/webhook/') ||
       cleanPath.startsWith('/api/webhook/')
     );
@@ -660,6 +664,12 @@ app.get('/api/platform/info', (_req, res) => {
 // 🚀 DEFI ORACLE (LIVE YIELD METRICS)
 // =========================================================================
 app.get('/api/yield-metrics', YieldController.getMetrics);
+
+// =========================================================================
+// 📡 SOROBAN ESCROW EVENT INDEXER SUBGRAPH (SCF DELIVERABLE 4)
+// =========================================================================
+app.get('/api/analytics/onchain-events', pollingLimiter, AnalyticsController.getOnChainEvents);
+app.post('/api/admin/indexer/resync', authenticateToken, requireAdmin, AnalyticsController.resyncOnChainEvents);
 
 // =========================================================================
 // 🚀 P2P PAYMENT REQUESTS
@@ -1221,6 +1231,7 @@ const server = app.listen(PORT, () => {
   try {
     SorobanEventListener.startListening();
     startYieldMonitor();
+    EscrowEventIndexer.start();
     startEnterpriseCronJobs();
 
     const sweeper = new SorobanSweeper();
@@ -1252,6 +1263,7 @@ const gracefulShutdown = async (signal: string, err?: any) => {
   try {
     clearInterval(expiryCron);
     if (depositSweeperInterval) clearInterval(depositSweeperInterval);
+    EscrowEventIndexer.stop();
     logger.info('[System] Local intervals and sweepers cleared.');
 
     server.close(() => logger.info('[System] HTTP server closed.'));
