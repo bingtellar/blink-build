@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { X, ChevronLeft, ChevronRight, Landmark, Search, Check, ChevronDown, Loader2, AlertCircle, Wallet, Lock } from "lucide-react";
 import { TransactionData as BaseTxData } from "../MainDashboard";
 import { FIAT_CURRENCIES } from "../../../utils/constants";
@@ -80,12 +80,12 @@ const regionData: Record<string, { flag: string; currencies: string[]; banks?: s
 };
 
 const FALLBACK_NIGERIAN_BANKS = [
-  { name: "Access Bank", code: "044" }, { name: "First Bank of Nigeria", code: "011" }, 
-  { name: "Guaranty Trust Bank", code: "058" }, { name: "Zenith Bank", code: "057" }, 
-  { name: "United Bank for Africa", code: "033" }, { name: "Paycom (Opay)", code: "999992" }, 
-  { name: "Kuda Bank", code: "090267" }, { name: "Moniepoint MFB", code: "090405" }, 
-  { name: "PalmPay", code: "090317" }, { name: "Fidelity Bank", code: "070" },
-  { name: "Standard Chartered Bank", code: "232" }, { name: "Sterling Bank", code: "232" }
+  { name: "Access Bank", code: "044" }, { name: "First Bank of Nigeria", code: "011" },
+  { name: "Guaranty Trust Bank", code: "058" }, { name: "Zenith Bank", code: "057" },
+  { name: "United Bank for Africa", code: "033" }, { name: "OPay", code: "100004" },
+  { name: "Kuda Bank", code: "090267" }, { name: "Moniepoint MFB", code: "090405" },
+  { name: "PalmPay", code: "100033" }, { name: "Fidelity Bank", code: "070" },
+  { name: "Standard Chartered Bank", code: "068" }, { name: "Sterling Bank", code: "232" }
 ];
 
 const getCurrencySymbol = (currency?: string) => {
@@ -104,7 +104,7 @@ const getCurrencySymbol = (currency?: string) => {
     case "EGP": return "E£"; 
     case "ZAR": return "R"; 
     case "CNY": return "¥"; 
-    // 🌟 NEW SYMBOLS ADDED
+    // NEW SYMBOLS ADDED
     case "AUD": return "A$";
     case "HKD": return "HK$";
     case "INR": return "₹";
@@ -125,7 +125,7 @@ interface BankWithdrawalProps { fiatConfig?: any; onClose: () => void; onBack: (
 
 export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availableBalance, activeAccount, prefillData }: BankWithdrawalProps) => {
   const updateAccountBalance = useStore((state: any) => state.updateAccountBalance);
-  // 🌟 THE FIX 1: Instantly load the AMOUNT screen if Radar Copilot provides bank details
+  // Instantly load the AMOUNT screen if Radar Copilot provides bank details
   const [step, setStep] = useState<"RECIPIENT_LIST" | "NEW_RECIPIENT" | "AMOUNT" | "REVIEW" | "PIN_VERIFICATION">(() => {
     return (prefillData && prefillData.bankCountry) ? "AMOUNT" : "RECIPIENT_LIST";
   });
@@ -145,24 +145,25 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
   
   const [savedRecipients, setSavedRecipients] = useState<any[]>([]);
   
-  // 🌟 THE FIX 2: Instantly inject the AI's bank data into the Recipient State
+  // Instantly inject the AI's bank data into the Recipient State
   const [recipient, setRecipient] = useState(() => {
     if (prefillData && prefillData.bankCountry) {
       const region = regionData[prefillData.bankCountry];
       return {
-        country: prefillData.bankCountry, 
-        flag: region ? region.flag : "", 
-        currency: region ? region.currencies[0] : "NGN", 
-        bank: prefillData.bankName || "", 
-        accountNumber: prefillData.details || "", 
-        accountName: prefillData.name || "", 
-        email: prefillData.email || "", 
+        country: prefillData.bankCountry,
+        flag: region ? region.flag : "",
+        currency: region ? region.currencies[0] : "NGN",
+        bank: prefillData.bankName || "",
+        bankCode: prefillData.bankCode || "",
+        accountNumber: prefillData.details || "",
+        accountName: prefillData.name || "",
+        email: prefillData.email || "",
         isOwner: false
       };
     }
-    return { country: "", flag: "", currency: "", bank: "", accountNumber: "", accountName: "", email: "", isOwner: false };
+    return { country: "", flag: "", currency: "", bank: "", bankCode: "", accountNumber: "", accountName: "", email: "", isOwner: false };
   });
-  
+
   const [amounts, setAmounts] = useState(() => {
     if (prefillData && prefillData.amount) {
       const validUsdc = prefillData.amount.toString().replace(/[^0-9.]/g, '');
@@ -181,16 +182,62 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
     return { usdc: "", fiat: "" };
   });
 
-  // 2. NOW we can safely calculate railFee because 'recipient' exists
-  const railFee = recipient.currency === "NGN" ? 50.00 : 0.00; 
-  
-  // 3. Restore the legacy fee variable used by your submitWithdrawal function
-  // const fiatFee = 0;
-
-  const [nigerianBanks, setNigerianBanks] = useState<{name: string, code: string}[]>([]);
-  const [nonNgInstitutions, setNonNgInstitutions] = useState<{name: string, code: string}[]>([]); // 🌟 NEW STATE
+  const [nigerianBanks, setNigerianBanks] = useState<{ name: string; code: string }[]>([]);
+  const [nonNgInstitutions, setNonNgInstitutions] = useState<{ name: string; code: string }[]>([]);
   const [isResolvingAccount, setIsResolvingAccount] = useState(false);
   const [allowManualName, setAllowManualName] = useState(false);
+
+  const [liveQuote, setLiveQuote] = useState<{
+    exchangeRate: number;
+    grossFiat: number;
+    netFiat: number;
+    railFee: number;
+    currency: string;
+    expiresAt: string | null;
+  } | null>(null);
+  const [isFetchingQuote, setIsFetchingQuote] = useState(false);
+  const lastEditedFieldRef = useRef<"usdc" | "fiat">("usdc");
+
+  // Resolve exact institution code even for saved recipients or Radar Copilot prefills
+  const resolvedBankCode = useMemo(() => {
+    if (recipient.bankCode && recipient.bankCode.trim()) return recipient.bankCode.trim();
+    const searchStr = (recipient.bank || "").toLowerCase().trim();
+    if (!searchStr) return "";
+
+    if (recipient.country === "Nigeria") {
+      const pool = nigerianBanks.length > 0 ? nigerianBanks : FALLBACK_NIGERIAN_BANKS;
+      const exact = pool.find(b => b.name.toLowerCase() === searchStr);
+      if (exact) return exact.code;
+      const fuzzy = pool.find(b => {
+        const apiName = b.name.toLowerCase();
+        if (searchStr.includes('opay') && (apiName.includes('paycom') || apiName.includes('opay'))) return true;
+        if (searchStr.includes('gtb') && apiName.includes('guaranty')) return true;
+        if (searchStr.includes('kuda') && apiName.includes('kuda')) return true;
+        if (searchStr.includes('uba') && apiName.includes('united')) return true;
+        if (searchStr.includes('palmpay') && apiName.includes('palmpay')) return true;
+        if (searchStr.includes('moniepoint') && apiName.includes('moniepoint')) return true;
+        return apiName.includes(searchStr) || searchStr.includes(apiName);
+      });
+      return fuzzy?.code || "";
+    }
+
+    const match = nonNgInstitutions.find(
+      b => b.name.toLowerCase() === searchStr || searchStr.includes(b.name.toLowerCase()) || b.name.toLowerCase().includes(searchStr)
+    );
+    return match?.code || "";
+  }, [recipient.bankCode, recipient.bank, recipient.country, nigerianBanks, nonNgInstitutions]);
+
+  const effectiveExchangeRate =
+    liveQuote && liveQuote.currency === recipient.currency && liveQuote.exchangeRate > 0
+      ? liveQuote.exchangeRate
+      : exchangeRate;
+
+  const railFee =
+    liveQuote && liveQuote.currency === recipient.currency
+      ? liveQuote.railFee
+      : (recipient.currency === "NGN" ? 50.00 : 0.00);
+
+  const isQuoteLive = Boolean(liveQuote && liveQuote.currency === recipient.currency);
 
   const isMounted = useRef(true);
 
@@ -200,14 +247,16 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
       const res = await fetch(`${API_BASE}/users/${activeAccount.id}/recipients`, { method: 'GET', headers: { "Content-Type": "application/json" }, credentials: 'include' });
       if (!res.ok) return;
       const data = await res.json();
-      
-      // 🌟 STRICT SEPARATION: Only load Bank recipients
+
+      // STRICT SEPARATION: Only load Bank recipients
       const bankRecs = data.filter((r: any) => r.type?.toLowerCase() === "bank");
       const mapped = bankRecs.map((r: any) => {
         const region = regionData[r.bankCountry || "Nigeria"];
         return {
           id: r.id, method: 'bank', accountName: r.name, accountNumber: r.details, bank: r.bankName,
-          country: r.bankCountry, flag: region ? region.flag : "", currency: region ? region.currencies[0] : "NGN"
+          bankCode: r.bankCode || "",
+          country: r.bankCountry, flag: region ? region.flag : "", currency: region ? region.currencies[0] : "NGN",
+          email: r.email || ""
         };
       });
       if (isMounted.current) setSavedRecipients(mapped);
@@ -240,11 +289,11 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
     }
   }, [recipient.currency, fiatConfig]);
 
-  // 🌟 Fetch dynamic institutions when a non-Nigerian country is selected
-  // 🌟 Trigger fetch when country OR currency changes
+  // Fetch dynamic institutions when a non-Nigerian country is selected
+  // Trigger fetch when country OR currency changes
   useEffect(() => {
     if (recipient.country && recipient.country !== "Nigeria" && regionData[recipient.country]) {
-      // 🌟 Get the active currency or default to the region's primary currency
+      // Get the active currency or default to the region's primary currency
       const activeCurrency = recipient.currency || regionData[recipient.country].currencies[0];
       fetchNonNgInstitutions(regionData[recipient.country].code, activeCurrency);
     } else if (recipient.country === "Nigeria") {
@@ -253,10 +302,10 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recipient.country, recipient.currency]); 
 
-  // 🌟 Accept currencyCode and append it to the URL
+  // Accept currencyCode and append it to the URL
   const fetchNonNgInstitutions = async (countryCode: string, currencyCode: string) => {
     try {
-      // 🌟 Added &currency=${currencyCode}
+      // Added &currency=${currencyCode}
       const res = await fetch(`${API_BASE}/fiat/institutions?country=${countryCode}&channel=BANK_ACCOUNT&currency=${currencyCode}`, { 
         method: 'GET', headers: { "Content-Type": "application/json" }, credentials: 'include' 
       });
@@ -292,13 +341,13 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
     }
   };
 
-  // 🌟 Separate triggers for Nigerian NUBAN vs. International Lookups
+  // Separate triggers for Nigerian NUBAN vs. International Lookups
   useEffect(() => {
     if (recipient.country === "Nigeria" && recipient.currency === "NGN" && recipient.bank && recipient.accountNumber.length === 10) {
       if (nigerianBanks.length === 0) return;
       resolveNubanAccount();
     } else if (recipient.country !== "Nigeria" && recipient.bank && recipient.accountNumber.trim().length >= 6) {
-      resolveNonNgAccount(); // 🌟 Trigger International Resolver
+      resolveNonNgAccount(); // Trigger International Resolver
     } else {
       if (recipient.country === "Nigeria" && recipient.accountNumber.length < 10) {
          setRecipient(prev => ({ ...prev, accountName: "" })); setAllowManualName(false);
@@ -353,80 +402,94 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
       }
 
       if (!selectedBank) { setAllowManualName(true); throw new Error("Could not auto-verify this specific bank. Please type the account name manually."); }
-      if (selectedBank.name !== recipient.bank) setRecipient(prev => ({ ...prev, bank: selectedBank!.name }));
+      setRecipient(prev => ({ ...prev, bank: selectedBank!.name, bankCode: selectedBank!.code }));
 
       const res = await fetch(`${API_BASE}/fiat/banks/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ accountNumber: recipient.accountNumber, bankCode: selectedBank.code }) });
       const payload = await res.json();
-      
+
       if (!res.ok) { setAllowManualName(true); throw new Error(payload.error || "Failed to resolve NUBAN account. Please type the name manually."); }
-      setRecipient(prev => ({ ...prev, accountName: payload.accountName }));
+      setRecipient(prev => ({ ...prev, accountName: payload.accountName, bankCode: selectedBank!.code }));
     } catch (err: any) { setError(err.message); } finally { setIsResolvingAccount(false); }
   };
 
-  // 🌟 Universal account resolver for non-Nigerian banks
+  // Universal account resolver for non-Nigerian banks
   const resolveNonNgAccount = async () => {
     if (!recipient.accountNumber || !recipient.bank) return;
     setIsResolvingAccount(true); setError(null); setAllowManualName(false);
-    setRecipient(prev => ({ ...prev, accountName: "" })); 
-    
+    setRecipient(prev => ({ ...prev, accountName: "" }));
+
     try {
       const searchStr = recipient.bank.toLowerCase().trim();
-      const selectedBank = nonNgInstitutions.find(b => 
+      const selectedBank = nonNgInstitutions.find(b =>
         b.name.toLowerCase() === searchStr || searchStr.includes(b.name.toLowerCase())
       );
 
-      if (!selectedBank) { 
-          setAllowManualName(true); 
-          throw new Error("Could not auto-verify this institution. Please type the account name manually."); 
+      if (!selectedBank) {
+          setAllowManualName(true);
+          throw new Error("Could not auto-verify this institution. Please type the account name manually.");
       }
 
-      const res = await fetch(`${API_BASE}/institutions/lookup`, { 
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', 
-          body: JSON.stringify({ 
-              accountNumber: recipient.accountNumber, 
+      const res = await fetch(`${API_BASE}/fiat/institutions/lookup`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
+          body: JSON.stringify({
+              accountNumber: recipient.accountNumber,
               institutionCode: selectedBank.code,
               countryCode: regionData[recipient.country]?.code
-          }) 
+          })
       });
-      
+
       const payload = await res.json();
-      if (!res.ok) { 
-          setAllowManualName(true); 
-          throw new Error(payload.error || "Failed to resolve account. Please type the name manually."); 
+      if (!res.ok) {
+          setAllowManualName(true);
+          throw new Error(payload.error || "Failed to resolve account. Please type the name manually.");
       }
-      
+
       const resolvedName = payload.accountName || payload.data?.accountName || payload.data?.account_name;
-      setRecipient(prev => ({ ...prev, accountName: resolvedName }));
+      setRecipient(prev => ({ ...prev, accountName: resolvedName || prev.accountName, bankCode: selectedBank.code }));
     } catch (err: any) { setError(err.message); } finally { setIsResolvingAccount(false); }
   };
 
   
+  const formatCounterpart = (num: number) => isNaN(num) ? "" : num.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
   const handleAmountChange = (value: string, source: "usdc" | "fiat") => {
-    hasConsumedPrefill.current = true; // 🔒 INSTANT LOCK: Invalidate AI data on user type
+    hasConsumedPrefill.current = true;
+    lastEditedFieldRef.current = source;
     setError(null);
     const validChars = value.replace(/[^0-9.]/g, '');
     const parts = validChars.split('.');
     let formatted = parts[0].replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ",");
     if (parts.length > 1) formatted += '.' + parts.slice(1).join('');
-    
+
     const numValue = parseFloat(formatted.replace(/,/g, "")) || 0;
-    const formatCounterpart = (num: number) => isNaN(num) ? "" : num.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
     if (source === "usdc") {
-      // 🌟 THE MATH FIX: Calculate Gross, deduct Rail Fee, determine Net
-      const grossFiat = numValue * exchangeRate;
-      let netFiat = grossFiat - railFee;
-      if (netFiat < 0) netFiat = 0; // Prevent negative fiat projections
-      
+      const grossFiat = numValue * effectiveExchangeRate;
+      const netFiat = Math.max(0, grossFiat - railFee);
       setAmounts({ usdc: formatted, fiat: formatCounterpart(netFiat) });
     } else {
-      // 🌟 THE MATH FIX: If typing Net Fiat, add Rail Fee to find required Gross USDC
       const grossFiat = numValue + railFee;
-      const usdcNeeded = grossFiat / exchangeRate;
-      
+      const usdcNeeded = effectiveExchangeRate > 0 ? grossFiat / effectiveExchangeRate : 0;
       setAmounts({ fiat: formatted, usdc: formatCounterpart(usdcNeeded) });
     }
   };
+
+  const parsedUsdc = parseFloat(amounts.usdc.replace(/,/g, '') || "0");
+  const isInsufficient = parsedUsdc > availableBalance;
+  const isBelowMin = parsedUsdc > 0 && parsedUsdc < MIN_WITHDRAWAL;
+  const isAboveMax = parsedUsdc > MAX_WITHDRAWAL;
+  const hasAmountError = isInsufficient || isBelowMin || isAboveMax;
+  const isAmountValid = parsedUsdc >= MIN_WITHDRAWAL && parsedUsdc <= MAX_WITHDRAWAL && !isInsufficient;
+
+  const grossFiatDisplay =
+    isQuoteLive && liveQuote
+      ? liveQuote.grossFiat
+      : parsedUsdc * effectiveExchangeRate;
+
+  const netFiatDisplay =
+    isQuoteLive && liveQuote
+      ? liveQuote.netFiat
+      : Math.max(0, grossFiatDisplay - railFee);
 
   // THE PERFECTED OMNI-HEALER
   const hasConsumedPrefill = useRef(false);
@@ -438,21 +501,96 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
     }
     if (baseUsdc && exchangeRate > 1 && !hasConsumedPrefill.current) {
       handleAmountChange(baseUsdc, "usdc");
-      hasConsumedPrefill.current = true; 
+      hasConsumedPrefill.current = true;
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exchangeRate, railFee, prefillData]);
+  }, [exchangeRate, prefillData]);
+
+  // Live Basecor offramp quote preview (debounced, abort-safe)
+  useEffect(() => {
+    setLiveQuote(null);
+
+    const cleanAcct = (recipient.accountNumber || "").trim();
+    const cleanName = (recipient.accountName || "").trim();
+    const cleanCurrency = (recipient.currency || "").trim().toUpperCase();
+
+    if (
+      (step !== "AMOUNT" && step !== "REVIEW") ||
+      !isAmountValid ||
+      cleanCurrency.length !== 3 ||
+      !resolvedBankCode ||
+      cleanAcct.length < 6 ||
+      cleanName.length < 2
+    ) {
+      setIsFetchingQuote(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setIsFetchingQuote(true);
+      try {
+        const res = await fetch(`${API_BASE}/fiat/offramp/quote`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          signal: controller.signal,
+          body: JSON.stringify({
+            amount: Number(parsedUsdc.toFixed(6)),
+            targetCurrency: cleanCurrency,
+            paymentMethod: "bank_transfer",
+            recipientDetails: {
+              accountName: cleanName,
+              accountNumber: cleanAcct,
+              bankCode: resolvedBankCode,
+              email: recipient.email || undefined,
+            },
+          }),
+        });
+
+        const payload = await res.json().catch(() => null);
+        if (res.ok && payload?.data && isMounted.current) {
+          setLiveQuote(payload.data);
+          if (lastEditedFieldRef.current === "usdc") {
+            setAmounts(prev => ({ ...prev, fiat: formatCounterpart(Number(payload.data.netFiat)) }));
+          }
+        }
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          console.warn("[BankWithdrawal Quote] Falling back to indicative rate:", err?.message);
+        }
+      } finally {
+        if (!controller.signal.aborted && isMounted.current) {
+          setIsFetchingQuote(false);
+        }
+      }
+    }, 500);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    step,
+    isAmountValid,
+    parsedUsdc,
+    recipient.currency,
+    resolvedBankCode,
+    recipient.accountNumber,
+    recipient.accountName,
+    recipient.email,
+  ]);
 
   const handleSaveNewRecipient = async () => {
     if (!activeAccount?.id) return;
-    setStep("AMOUNT"); 
+    setStep("AMOUNT");
 
     try {
       await fetch(`${API_BASE}/users/${activeAccount.id}/recipients`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', 
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
         body: JSON.stringify({
           name: recipient.accountName, type: "Bank", details: recipient.accountNumber, email: recipient.email || undefined,
-          bankCountry: recipient.country, bankName: recipient.bank
+          bankCountry: recipient.country, bankName: recipient.bank, bankCode: resolvedBankCode || undefined
         })
       });
       window.dispatchEvent(new Event('bingtellar_recipients_updated'));
@@ -461,13 +599,23 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
   };
 
   const submitWithdrawal = async () => {
-    if (pinInput.length < 6) return;
+    if (isLoading || pinInput.length < 6) return;
     if (!activeAccount || !activeAccount.encryptedWalletKey) { setError("Secure key missing from session. Please log out and log back in."); return; }
+
+    if (!resolvedBankCode) {
+      setError("Could not identify bank code for this institution. Please go back and re-select the bank.");
+      return;
+    }
+
+    const withdrawnAmount = parseFloat(amounts.usdc.replace(/,/g, "")) || 0;
+    if (withdrawnAmount < MIN_WITHDRAWAL || withdrawnAmount > availableBalance) {
+      setError("Invalid withdrawal amount.");
+      return;
+    }
 
     setIsLoading(true); setError(null);
 
     // 🔥 TRUE OPTIMISTIC UI: Deduct instantly BEFORE the network request
-    const withdrawnAmount = parseFloat(amounts.usdc.replace(/,/g, "")) || 0;
     const previousBalance = availableBalance;
     updateAccountBalance(activeAccount.id, Math.max(0, availableBalance - withdrawnAmount));
 
@@ -475,29 +623,32 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
         const rawSecretKey = await LocalCryptoUtil.decrypt(activeAccount.encryptedWalletKey, pinInput);
         if (!rawSecretKey || !rawSecretKey.startsWith("S") || rawSecretKey.length !== 56) throw new Error("Incorrect PIN. Yielded invalid Secret Key.");
 
-        const withdrawnAmount = parseFloat(amounts.usdc.replace(/,/g, "")) || 0;
-        const fiatAmountValue = parseFloat(amounts.fiat.replace(/,/g, "")) || 0;
-        
+        const fiatAmountValue = Number(netFiatDisplay.toFixed(2));
+
         const TREASURY_ADDRESS = import.meta.env.VITE_TREASURY_ADDRESS;
         if (!TREASURY_ADDRESS) throw new Error("FATAL: Environment configuration missing. Cannot execute blockchain settlement safely.");
-      
+
         const signedXDR = await SorobanService.buildAndSignTransferXDR(rawSecretKey, TREASURY_ADDRESS, withdrawnAmount.toString());
 
-        // 🌟 STRICT SEPARATION: This modal only ever sends bank_transfer
+        // STRICT SEPARATION: This modal only ever sends bank_transfer
         const response = await fetch(`${API_BASE}/fiat/withdrawal/initiate`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
             body: JSON.stringify({
-                userId: activeAccount.id, 
-                usdcAmount: withdrawnAmount, 
+                userId: activeAccount.id,
+                usdcAmount: withdrawnAmount,
                 fiatCurrency: recipient.currency,
-                paymentMethod: "bank_transfer", 
-                signedXdr: signedXDR,           
-                recipientDetails: { bankName: recipient.bank, accountNumber: recipient.accountNumber, accountName: recipient.accountName },
-                // 🌟 THE FIX: Pass the exact locked client math to the backend!
-                clientExchangeRate: exchangeRate,
+                paymentMethod: "bank_transfer",
+                signedXdr: signedXDR,
+                recipientDetails: {
+                  bankName: recipient.bank,
+                  bankCode: resolvedBankCode,
+                  accountNumber: recipient.accountNumber.trim(),
+                  accountName: recipient.accountName.trim(),
+                  email: recipient.email || undefined,
+                },
+                clientExchangeRate: effectiveExchangeRate,
                 clientRailFee: railFee,
                 clientNetFiat: fiatAmountValue,
-                // 🌟 RADAR AUDIT TRAIL: Explicitly pass the note to override the backend's JSON fallback
                 note: prefillData ? "Initiated via Radar Copilot" : "Bank Withdrawal"
             })
         });
@@ -506,31 +657,40 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
         if (!response.ok) throw new Error(data.error || "Backend failed to process withdrawal");
         const confirmedTxHash = data.blockchainTxHash || data.txHash;
 
+        if (data.newBalance !== undefined) {
+          updateAccountBalance(activeAccount.id, Number(data.newBalance));
+        }
+
+        const settledFiatDisplay = data.fiatAmountExpected
+          ? formatCounterpart(Number(data.fiatAmountExpected))
+          : formatCounterpart(fiatAmountValue);
+
         onSuccess({
-            method: "bank_transfer", amounts, recipient, 
-            txDetails: { id: data.reference, hash: confirmedTxHash, fee: `Free`, date: new Date().toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }), status: data.status }
+            method: "bank_transfer",
+            amounts: { usdc: amounts.usdc, fiat: settledFiatDisplay },
+            recipient,
+            txDetails: {
+              id: data.reference,
+              hash: confirmedTxHash,
+              fee: `${recipient.currency} ${railFee.toFixed(2)}`,
+              date: new Date().toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }),
+              status: data.status
+            }
         });
-    } catch (err: any) { 
+    } catch (err: any) {
         updateAccountBalance(activeAccount.id, previousBalance); // 🔥 ROLLBACK
-        setError(err.message || "Transaction failed. Please try again."); 
-        setPinInput(""); 
+        setError(err.message || "Transaction failed. Please try again.");
+        setPinInput("");
     } finally { setIsLoading(false); }
   };
 
-  const activeBankList = recipient.country === "Nigeria" 
-    ? (nigerianBanks.length > 0 ? nigerianBanks.map(b => b.name) : FALLBACK_NIGERIAN_BANKS.map(b => b.name))
-    : (nonNgInstitutions.length > 0 
-        ? nonNgInstitutions.map(b => b.name) 
-        : (regionData[recipient.country]?.banks || []));
+  const activeBankObjects = recipient.country === "Nigeria"
+    ? (nigerianBanks.length > 0 ? nigerianBanks : FALLBACK_NIGERIAN_BANKS)
+    : (nonNgInstitutions.length > 0
+        ? nonNgInstitutions
+        : (regionData[recipient.country]?.banks || []).map(name => ({ name, code: "" })));
   const isNubanCountry = recipient.country === "Nigeria" && recipient.currency === "NGN";
   const isRecipientValid = recipient.country !== "" && recipient.currency !== "" && recipient.bank !== "" && recipient.accountNumber.trim().length >= 8 && recipient.accountName.trim() !== "" && !isResolvingAccount;
-  
-  const parsedUsdc = parseFloat(amounts.usdc.replace(/,/g, '') || "0");
-  const isInsufficient = parsedUsdc > availableBalance;
-  const isBelowMin = parsedUsdc > 0 && parsedUsdc < MIN_WITHDRAWAL;
-  const isAboveMax = parsedUsdc > MAX_WITHDRAWAL;
-  const hasAmountError = isInsufficient || isBelowMin || isAboveMax;
-  const isAmountValid = parsedUsdc >= MIN_WITHDRAWAL && parsedUsdc <= MAX_WITHDRAWAL && !isInsufficient;
 
   const handleContinue = () => {
     if (activeAccount?.kycStatus !== 'approved' || !activeAccount?.isReady) {
@@ -561,13 +721,13 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
                 <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" />
                 <input type="text" placeholder="Search saved recipients" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} className="w-full border border-gray-100 rounded-full py-3.5 pl-12 pr-4 text-[14px] outline-none focus:border-gray-300 transition-colors" />
               </div>
-              <button onClick={() => { setRecipient({ country: "", flag: "", currency: "", bank: "", accountNumber: "", accountName: "", email: "", isOwner: false }); setStep("NEW_RECIPIENT"); }} className="w-full bg-black text-white rounded-full py-3.5 font-bold text-[14px] mb-8 shadow-lg shadow-black/10 active:scale-[0.98]">+ Add new recipient</button>
+              <button onClick={() => { setRecipient({ country: "", flag: "", currency: "", bank: "", bankCode: "", accountNumber: "", accountName: "", email: "", isOwner: false }); setStep("NEW_RECIPIENT"); }} className="w-full bg-black text-white rounded-full py-3.5 font-bold text-[14px] mb-8 shadow-lg shadow-black/10 active:scale-[0.98]">+ Add new recipient</button>
 
               {savedRecipients.filter(r => r.accountName.toLowerCase().includes(searchTerm.toLowerCase())).length > 0 ? (
                 <div className="space-y-4">
                   <h4 className="text-[12px] font-bold text-gray-400 uppercase tracking-widest mb-4">Saved Beneficiaries</h4>
                   {savedRecipients.filter(r => r.accountName.toLowerCase().includes(searchTerm.toLowerCase())).map((rec) => (
-                    <div key={rec.id} onClick={() => { setRecipient({ ...recipient, ...rec }); setStep("AMOUNT"); }} className="flex items-center justify-between p-4 rounded-[20px] border border-gray-100 hover:border-gray-300 hover:bg-gray-50 cursor-pointer transition-all active:scale-[0.98]">
+                    <div key={rec.id} onClick={() => { setRecipient({ ...recipient, ...rec, bankCode: rec.bankCode || "" }); setStep("AMOUNT"); }} className="flex items-center justify-between p-4 rounded-[20px] border border-gray-100 hover:border-gray-300 hover:bg-gray-50 cursor-pointer transition-all active:scale-[0.98]">
                       <div className="flex items-center gap-4 text-left"><div className="w-10 h-10 bg-[#87CEF5] rounded-full flex items-center justify-center text-gray-600 font-bold text-[14px]">{rec.accountName.charAt(0).toUpperCase()}</div><div><h4 className="font-bold text-[14px]">{rec.accountName}</h4><p className="text-[12px] text-gray-500">{rec.bank} • {rec.accountNumber}</p></div></div><ChevronRight size={16} className="text-gray-300" />
                     </div>
                   ))}
@@ -587,13 +747,13 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
                       <div className="relative mb-2"><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" /><input autoFocus value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} placeholder="Search country" className="w-full bg-[#F9F9F9] rounded-lg py-2.5 pl-9 pr-3 outline-none text-[13px]" /></div>
                       <div className="max-h-[160px] overflow-y-auto">
                         {Object.keys(regionData).filter(c => c.toLowerCase().includes(searchTerm.toLowerCase())).map((c) => (
-                          <div key={c} onClick={() => { setRecipient({ ...recipient, country: c, flag: regionData[c].flag, currency: "", bank: "", accountNumber: "", accountName: "" }); setActiveDropdown(null); }} className="p-3 hover:bg-gray-50 rounded-lg cursor-pointer flex items-center gap-3 text-[13px]"><span>{regionData[c].flag}</span> {c}</div>
+                          <div key={c} onClick={() => { setRecipient({ ...recipient, country: c, flag: regionData[c].flag, currency: "", bank: "", bankCode: "", accountNumber: "", accountName: "" }); setActiveDropdown(null); }} className="p-3 hover:bg-gray-50 rounded-lg cursor-pointer flex items-center gap-3 text-[13px]"><span>{regionData[c].flag}</span> {c}</div>
                         ))}
                       </div>
                     </div>
                   )}
                 </div>
-                
+
                 <div className="relative z-30">
                   <div onClick={() => { if (recipient.country) { setActiveDropdown(activeDropdown === "currency" ? null : "currency"); setSearchTerm(""); } }} className={`w-full bg-[#F9F9F9] rounded-[16px] p-4 text-[14px] flex justify-between items-center border border-transparent transition-all ${!recipient.country ? "opacity-50 cursor-not-allowed" : "cursor-pointer hover:border-gray-200"}`}>
                     <span className={recipient.currency ? "text-black" : "text-gray-500"}>{recipient.currency || "Select Currency"}</span><ChevronDown size={18} className="text-gray-400" />
@@ -602,37 +762,36 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
                     <div className="absolute top-[105%] left-0 right-0 bg-white border border-gray-100 rounded-[16px] shadow-xl p-3 animate-in fade-in slide-in-from-top-2">
                       <div className="max-h-[160px] overflow-y-auto">
                         {regionData[recipient.country].currencies.filter(c => c.toLowerCase().includes(searchTerm.toLowerCase())).map((curr) => (
-                          <div key={curr} onClick={() => { setRecipient({ ...recipient, currency: curr, bank: "", accountNumber: "", accountName: "" }); setActiveDropdown(null); }} className="p-3 hover:bg-gray-50 rounded-lg cursor-pointer text-[13px]">{curr}</div>
+                          <div key={curr} onClick={() => { setRecipient({ ...recipient, currency: curr, bank: "", bankCode: "", accountNumber: "", accountName: "" }); setActiveDropdown(null); }} className="p-3 hover:bg-gray-50 rounded-lg cursor-pointer text-[13px]">{curr}</div>
                         ))}
                       </div>
                     </div>
                   )}
                 </div>
-                
+
                 <div className="relative z-20">
                   <div className="relative">
-                    <input 
-                      type="text" 
+                    <input
+                      type="text"
                       value={recipient.bank}
                       onChange={(e) => {
-                         setRecipient({ ...recipient, bank: e.target.value, accountName: "" });
-                         if(isNubanCountry && recipient.accountNumber.length === 10) resolveNubanAccount();
-                         if(recipient.country) setActiveDropdown("bank");
+                         setRecipient({ ...recipient, bank: e.target.value, bankCode: "", accountName: "" });
+                         if (recipient.country) setActiveDropdown("bank");
                       }}
-                      onFocus={() => { if(recipient.country) setActiveDropdown("bank") }}
-                      disabled={!recipient.country} 
-                      placeholder="Bank or Financial Institution" 
-                      className={`w-full bg-[#F9F9F9] rounded-[16px] p-4 pr-10 text-[14px] outline-none border border-transparent focus:border-gray-300 transition-all ${!recipient.country && "opacity-50 cursor-not-allowed"}`} 
+                      onFocus={() => { if (recipient.country) setActiveDropdown("bank"); }}
+                      disabled={!recipient.country}
+                      placeholder="Bank or Financial Institution"
+                      className={`w-full bg-[#F9F9F9] rounded-[16px] p-4 pr-10 text-[14px] outline-none border border-transparent focus:border-gray-300 transition-all ${!recipient.country && "opacity-50 cursor-not-allowed"}`}
                     />
                     <ChevronDown size={18} className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 cursor-pointer" onClick={() => { if (recipient.country) setActiveDropdown(activeDropdown === "bank" ? null : "bank"); }} />
                   </div>
                   {activeDropdown === "bank" && recipient.country && (
                     <div className="absolute top-[105%] left-0 right-0 bg-white border border-gray-100 rounded-[16px] shadow-xl p-3 animate-in fade-in slide-in-from-top-2">
                       <div className="max-h-[160px] overflow-y-auto">
-                        {activeBankList.filter(b => b.toLowerCase().includes(recipient.bank.toLowerCase())).map((b) => (
-                          <div key={b} onClick={() => { setRecipient({ ...recipient, bank: b, accountName: "" }); setActiveDropdown(null); }} className="p-3 hover:bg-gray-50 rounded-lg cursor-pointer text-[13px]">{b}</div>
+                        {activeBankObjects.filter(b => b.name.toLowerCase().includes(recipient.bank.toLowerCase())).map((b) => (
+                          <div key={`${b.code || b.name}-${b.name}`} onClick={() => { setRecipient({ ...recipient, bank: b.name, bankCode: b.code, accountName: "" }); setActiveDropdown(null); }} className="p-3 hover:bg-gray-50 rounded-lg cursor-pointer text-[13px]">{b.name}</div>
                         ))}
-                        {activeBankList.filter(b => b.toLowerCase().includes(recipient.bank.toLowerCase())).length === 0 && (
+                        {activeBankObjects.filter(b => b.name.toLowerCase().includes(recipient.bank.toLowerCase())).length === 0 && (
                            <div className="p-3 text-gray-400 italic rounded-lg text-[12px]">{isNubanCountry ? `No bank found matching "${recipient.bank}"` : "Type provider manually if not listed"}</div>
                         )}
                       </div>
@@ -640,17 +799,19 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
                   )}
                 </div>
 
-                <input 
-                  type="text" 
-                  value={recipient.accountNumber} 
-                  disabled={!recipient.country} 
-                  placeholder={isNubanCountry ? "10-digit NUBAN" : "Account number"} 
-                  className={`w-full bg-[#F9F9F9] rounded-[16px] p-4 text-[14px] outline-none focus:border-gray-300 border transition-all ${!recipient.country && "opacity-50 cursor-not-allowed"} ${(recipient.accountNumber && recipient.accountNumber.trim().length < 8) || (isNubanCountry && recipient.accountNumber.length > 0 && recipient.accountNumber.length !== 10) ? "border-red-300 focus:border-red-400" : "border-transparent"}`} 
+                <input
+                  type="text"
+                  value={recipient.accountNumber}
+                  disabled={!recipient.country}
+                  placeholder={isNubanCountry ? "10-digit NUBAN" : "Account number / IBAN"}
+                  className={`w-full bg-[#F9F9F9] rounded-[16px] p-4 text-[14px] outline-none focus:border-gray-300 border transition-all ${!recipient.country && "opacity-50 cursor-not-allowed"} ${(recipient.accountNumber && recipient.accountNumber.trim().length < 8) || (isNubanCountry && recipient.accountNumber.length > 0 && recipient.accountNumber.length !== 10) ? "border-red-300 focus:border-red-400" : "border-transparent"}`}
                   onChange={(e) => {
-                     const val = e.target.value.replace(/\D/g, ''); 
+                     const val = isNubanCountry
+                       ? e.target.value.replace(/\D/g, '').slice(0, 10)
+                       : e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
                      setRecipient({ ...recipient, accountNumber: val });
-                     setAllowManualName(false); 
-                  }} 
+                     setAllowManualName(false);
+                  }}
                 />
                 
                 <div className="relative">
@@ -706,10 +867,10 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
 
               <div className={`relative py-3 sm:py-4 pl-[44px] sm:pl-[52px] pr-4 space-y-1.5 text-[11px] sm:text-[12px] text-gray-400 ${!hasAmountError ? "mt-1" : "mt-0"}`}>
                 <div className="absolute left-[28px] sm:left-[32px] top-0 bottom-0 border-l-[1.5px] border-dashed border-gray-200" />
-                <div className="flex justify-between"><span>Gross Conversion</span><span className="font-medium">{recipient.currency} {((parseFloat(amounts.usdc.replace(/,/g, '')) || 0) * exchangeRate).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span></div>
-                <div className="flex justify-between"><span>Bank Rail Fee</span><span className="font-medium">-{recipient.currency} {railFee.toFixed(2)}</span></div>
-                <div className="flex justify-between"><span>Net Delivered</span><span className="text-[#34A853] font-bold">{recipient.currency} {amounts.fiat || "0.00"}</span></div>
-                <div className="flex justify-between font-bold text-black italic mt-1 pt-1 border-t border-gray-100"><span>Execution Rate</span><span>$1 = {Number(exchangeRate).toFixed(2)}</span></div>
+                <div className="flex justify-between"><span>Gross Conversion</span><span className="font-medium">{recipient.currency} {grossFiatDisplay.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span></div>
+                <div className="flex justify-between"><span>{isQuoteLive ? "Bank Rail Fee" : "Est. Rail Fee"}</span><span className="font-medium">{isFetchingQuote ? "Fetching live quote..." : `-${recipient.currency} ${railFee.toFixed(2)}`}</span></div>
+                <div className="flex justify-between"><span>{isQuoteLive ? "Net Delivered" : "Est. Net Delivered"}</span><span className="text-[#34A853] font-bold">{recipient.currency} {netFiatDisplay.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span></div>
+                <div className="flex justify-between font-bold text-black italic mt-1 pt-1 border-t border-gray-100"><span>Execution Rate</span><span>$1 = {Number(effectiveExchangeRate).toFixed(2)}</span></div>
               </div>
 
               <div className="bg-white border border-gray-100 rounded-[20px] p-5 mb-4 relative z-10">
@@ -757,18 +918,19 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
                 
                 <hr className="border-gray-200 my-2" />
                 
-                <div className="flex justify-between"><span className="text-gray-500">Gross Conversion</span><span className="font-bold text-[#1A1A1A]">{recipient.currency} {((parseFloat(amounts.usdc.replace(/,/g, '')) || 0) * exchangeRate).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span></div>
-                <div className="flex justify-between"><span className="text-gray-500">Bank Rail Fee</span><span className="font-bold text-[#1A1A1A]">-{recipient.currency} {railFee.toFixed(2)}</span></div>
-                <div className="flex justify-between"><span className="text-gray-500">Net Delivered</span><span className="font-bold text-[#34A853]">{amounts.fiat} {recipient.currency}</span></div>
-                
+                <div className="flex justify-between"><span className="text-gray-500">Gross Conversion</span><span className="font-bold text-[#1A1A1A]">{recipient.currency} {grossFiatDisplay.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span></div>
+                <div className="flex justify-between"><span className="text-gray-500">{isQuoteLive ? "Bank Rail Fee" : "Est. Rail Fee"}</span><span className="font-bold text-[#1A1A1A]">{isFetchingQuote ? "Fetching live quote..." : `-${recipient.currency} ${railFee.toFixed(2)}`}</span></div>
+                <div className="flex justify-between"><span className="text-gray-500">{isQuoteLive ? "Net Delivered" : "Est. Net Delivered"}</span><span className="font-bold text-[#34A853]">{netFiatDisplay.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {recipient.currency}</span></div>
+                <div className="flex justify-between"><span className="text-gray-500">Execution Rate</span><span className="font-bold text-[#1A1A1A]">$1 = {Number(effectiveExchangeRate).toFixed(2)} {recipient.currency}</span></div>
+
                 <hr className="border-gray-200 my-2" />
-                
+
                 <div className="flex justify-between"><span className="text-gray-500">To</span><span className="font-bold text-[#1A1A1A]">Bank account</span></div>
                 <div className="flex justify-between"><span className="text-gray-500">Bank name</span><span className="font-bold text-[#1A1A1A]">{recipient.bank}</span></div>
                 <div className="flex justify-between"><span className="text-gray-500">Account name</span><span className="font-bold text-[#1A1A1A] max-w-[150px] truncate text-right">{recipient.accountName}</span></div>
                 <div className="flex justify-between"><span className="text-gray-500">Account number</span><span className="font-bold text-[#1A1A1A] max-w-[150px] truncate text-right">{recipient.accountNumber}</span></div>
               </div>
-              <button onClick={() => setStep("PIN_VERIFICATION")} className="w-full bg-black text-white rounded-full py-3.5 sm:py-4 font-bold text-[14px] mt-6 hover:bg-gray-900 transition-colors flex justify-center items-center active:scale-[0.98]">Confirm Withdrawal Details</button>
+              <button disabled={isFetchingQuote} onClick={() => setStep("PIN_VERIFICATION")} className={`w-full rounded-full py-3.5 sm:py-4 font-bold text-[14px] mt-6 transition-colors flex justify-center items-center ${isFetchingQuote ? "bg-gray-300 text-gray-500 cursor-not-allowed" : "bg-black text-white hover:bg-gray-900 active:scale-[0.98]"}`}>{isFetchingQuote ? "Locking Live Quote..." : "Confirm Withdrawal Details"}</button>
             </div>
           )}
 
