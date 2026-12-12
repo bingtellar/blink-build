@@ -665,6 +665,8 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
           ? formatCounterpart(Number(data.fiatAmountExpected))
           : formatCounterpart(fiatAmountValue);
 
+        const authoritativeFee = data.railFee !== undefined ? Number(data.railFee) : railFee;
+
         onSuccess({
             method: "bank_transfer",
             amounts: { usdc: amounts.usdc, fiat: settledFiatDisplay },
@@ -672,7 +674,7 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
             txDetails: {
               id: data.reference,
               hash: confirmedTxHash,
-              fee: `${recipient.currency} ${railFee.toFixed(2)}`,
+              fee: `${recipient.currency} ${authoritativeFee.toFixed(2)}`,
               date: new Date().toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }),
               status: data.status
             }
@@ -951,7 +953,28 @@ export const BankWithdrawal = ({ fiatConfig, onClose, onBack, onSuccess, availab
                       </div>
                     );
                   })}
-                  <input type="password" inputMode="numeric" maxLength={6} autoFocus value={pinInput} onChange={(e) => { const val = e.target.value.replace(/[^0-9]/g, ''); setPinInput(val); setError(null); }} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    name="blink_tx_pin"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-form-type="other"
+                    maxLength={6}
+                    autoFocus
+                    value={pinInput}
+                    onChange={(e) => {
+                      const val = e.target.value.replace(/[^0-9]/g, '');
+                      setPinInput(val);
+                      setError(null);
+                    }}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                  />
                </div>
 
                <button onClick={submitWithdrawal} disabled={isLoading || pinInput.length !== 6} className={`w-full rounded-full py-4 font-bold text-[14px] mt-auto transition-all flex justify-center items-center ${pinInput.length === 6 ? "bg-black text-white shadow-lg active:scale-[0.98]" : "bg-gray-200 text-gray-400 cursor-not-allowed"}`}>

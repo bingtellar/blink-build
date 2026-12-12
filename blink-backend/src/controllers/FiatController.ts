@@ -650,8 +650,16 @@ export const FiatController = {
             }).where(eq(transactions.id, newTransaction.tx.id));
 
             res.status(201).json({
-                success: true, transactionId: newTransaction.tx.id, reference: masterLedgerId, blockchainTxHash: confirmedTxHash,
-                fiatAmountExpected: lockedFiatPayout, status: "processing", newBalance: newTransaction.finalBalance
+                success: true,
+                transactionId: newTransaction.tx.id,
+                reference: masterLedgerId,
+                blockchainTxHash: confirmedTxHash,
+                fiatAmountExpected: lockedFiatPayout,
+                railFee: finalRailFee,
+                exchangeRate: finalExchangeRate,
+                grossFiatAmount: Number(finalGrossFiat),
+                status: "processing",
+                newBalance: newTransaction.finalBalance
             });
         } catch (error: any) {
             res.status(500).json({ error: error.message || "Internal server error during withdrawal." });

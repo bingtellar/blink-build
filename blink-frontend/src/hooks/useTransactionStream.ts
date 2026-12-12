@@ -86,13 +86,24 @@ export function useTransactionStream() {
               }, 500);
 
               const status = String(payload.status || payload.transaction?.status || '').toLowerCase();
-              const rawAmount = payload.fiatAmount || payload.amount || payload.transaction?.amount;
-              const parsedAmount = rawAmount ? parseFloat(rawAmount).toLocaleString(undefined, { minimumFractionDigits: 2 }) : '0.00';
+              const isDeposit =
+                event.event === 'DEPOSIT_COMPLETED' ||
+                payload.type === 'deposit' ||
+                payload.trackingState === 'credited';
+              const usesFiatAmount = !isDeposit && payload.fiatAmount !== undefined && payload.fiatAmount !== null;
+              const rawAmount = usesFiatAmount
+                ? payload.fiatAmount
+                : (payload.amount || payload.transaction?.amount);
+              const currency = usesFiatAmount
+                ? (payload.fiatCurrency || payload.transaction?.fiatCurrency || 'USD')
+                : 'USD';
+              const parsedAmount = rawAmount
+                ? parseFloat(rawAmount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                : '0.00';
               const txId = payload.transaction?.id || payload.reference || payload.id || 'system_event';
 
               if (['completed', 'successful', 'settled'].includes(status)) {
-                 const isDeposit = event.event === 'DEPOSIT_COMPLETED' || payload.type === 'deposit';
-                 dispatchDepositToast(parsedAmount, txId, isDeposit);
+                 dispatchDepositToast(parsedAmount, txId, isDeposit, currency);
               } else if (['failed', 'cancelled', 'rejected'].includes(status)) {
                  dispatchErrorToast(txId);
               }

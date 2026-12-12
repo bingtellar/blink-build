@@ -1,14 +1,42 @@
 import { toast } from 'react-hot-toast';
 import { NotificationToast } from '../components/NotificationToast';
 
-export const dispatchDepositToast = (amount: string, txId: string, isDeposit: boolean) => {
+const formatCurrencyPrefix = (currency?: string): string => {
+  const code = currency?.trim().toUpperCase();
+  if (!code || code === 'USD' || code === 'USDC') return '$';
+
+  switch (code) {
+    case 'NGN': return '₦';
+    case 'GBP': return '£';
+    case 'EUR': return '€';
+    case 'GHS': return 'GH₵';
+    case 'KES': return 'KSh ';
+    case 'UGX': return 'USh ';
+    case 'TZS': return 'TSh ';
+    case 'RWF': return 'FRw ';
+    case 'ZAR': return 'R';
+    case 'XOF': return 'CFA ';
+    case 'XAF': return 'FCFA ';
+    default:
+      return `${code} `;
+  }
+};
+
+export const dispatchDepositToast = (
+  amount: string,
+  txId: string,
+  isDeposit: boolean,
+  currency: string = 'USD'
+) => {
+  const prefix = formatCurrencyPrefix(currency);
   toast.custom((t) => (
-    <NotificationToast 
+    <NotificationToast
       type="success"
       title={isDeposit ? "Incoming deposit" : "Payment Sent"}
-      message={isDeposit 
-        ? `$${amount} successfully confirmed and received.` 
-        : `Your transfer of $${amount} was successfully delivered.`
+      message={
+        isDeposit
+          ? `${prefix}${amount} successfully confirmed and received.`
+          : `Your transfer of ${prefix}${amount} was successfully delivered.`
       }
       onClose={() => toast.dismiss(t.id)}
     />
@@ -17,7 +45,7 @@ export const dispatchDepositToast = (amount: string, txId: string, isDeposit: bo
 
 export const dispatchErrorToast = (txId: string) => {
   toast.custom((t) => (
-    <NotificationToast 
+    <NotificationToast
       type="error"
       title="Transaction Failed"
       message="The transaction was cancelled and funds were refunded."

@@ -302,7 +302,9 @@ export const WebhookController = {
                     reference: tx.reference,
                     status: 'completed',
                     trackingState: 'delivered',
+                    amount: tx.amount,
                     fiatAmount: netFiatAmount,
+                    fiatCurrency: tx.fiatCurrency,
                     grossFiatAmount: grossFiatAmount,
                     railFee: railFee,
                     exchangeRate: executionRate
@@ -525,6 +527,8 @@ export const WebhookController = {
                 sseService.emitToUser(tx.userId, 'TRANSACTION_SETTLED', {
                     id: tx.id,
                     reference: tx.reference,
+                    type: 'deposit',
+                    amount: tx.amount,
                     status: 'completed',
                     trackingState: 'credited'
                 });
