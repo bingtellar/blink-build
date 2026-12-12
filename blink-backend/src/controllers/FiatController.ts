@@ -218,6 +218,85 @@ export const FiatController = {
         }
     },
 
+
+    getOfframpQuote: async (req: Request, res: Response) => {
+        try {
+            const { claimId, amount, targetCurrency, paymentMethod, recipientDetails } = req.body;
+            const { url, key } = getBingtellarConfig();
+
+            if (!key) return res.status(500).json({ error: "Server missing BINGTELLAR_API_KEY configuration." });
+
+            // Dual-context guard (matches resolveBankAccount)
+            if (claimId) {
+                const activeClaim = await db.select().from(escrows).where(eq(escrows.claimId, claimId)).limit(1);
+                const closedStatuses = ['completed', 'claim_completed', 'claim_canceled', 'cancelled', 'expired'];
+                if (activeClaim.length === 0 || closedStatuses.includes((activeClaim[0].status || '').toLowerCase())) {
+                    return res.status(403).json({ error: "Unauthorized: Invalid or closed claim context." });
+                }
+            } else {
+                const hasAuth = req.headers.authorization || req.headers.cookie;
+                if (!hasAuth) {
+                    return res.status(401).json({ error: "Unauthorized: Missing active session or claim context." });
+                }
+            }
+
+            const accountNumber = recipientDetails.phoneNumber || recipientDetails.accountNumber;
+            if (!accountNumber) {
+                return res.status(400).json({ error: "Missing recipient account or phone number." });
+            }
+
+            const quoteRes = await fetch(`${url}/api/v1/b2b/offramp/quotes`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "x-api-key": key,
+                    "x-idempotency-key": `preview_${claimId || 'dash'}_${Date.now()}`
+                },
+                body: JSON.stringify({
+                    asset: "USDC",
+                    network: "STELLAR",
+                    targetCurrency,
+                    amount: Number(amount),
+                    destinationAccount: {
+                        type: paymentMethod === "mobile_money" ? "mobile_money" : "bank_account",
+                        account_name: recipientDetails.accountName || "Beneficiary",
+                        account_number: String(accountNumber).trim(),
+                        bank_code: String(recipientDetails.bankCode).trim(),
+                        email: recipientDetails.email
+                    }
+                })
+            });
+
+            const raw = await quoteRes.json().catch(() => ({}));
+            if (!quoteRes.ok) {
+                return res.status(quoteRes.status).json({ error: raw.message || raw.error || "Failed to fetch live offramp quote." });
+            }
+
+            const q = raw.data || raw;
+            const exchangeRate = Number(q.exchangeRate || 0);
+            const grossFiat = Number(q.grossPayout?.amount ?? (Number(amount) * exchangeRate));
+            const netFiat = Number(q.guaranteedPayout?.amount ?? grossFiat);
+            const totalRailFee = Number(Math.max(0, grossFiat - netFiat).toFixed(2));
+
+            return res.json({
+                success: true,
+                data: {
+                    orderId: q.orderId,
+                    exchangeRate,
+                    grossFiat: Number(grossFiat.toFixed(2)),
+                    netFiat: Number(netFiat.toFixed(2)),
+                    railFee: totalRailFee,
+                    fees: q.fees || null,
+                    currency: q.guaranteedPayout?.currency || targetCurrency,
+                    expiresAt: q.expiresAt || null
+                }
+            });
+        } catch (error: any) {
+            logger.error({ err: error.message }, "[FiatController] getOfframpQuote failed");
+            return res.status(500).json({ error: error.message || "Failed to fetch live offramp quote." });
+        }
+    },
+
     initiateDeposit: async (req: Request, res: Response) => {
         try {
             const { userId, fiatAmount, fiatCurrency, paymentMethod, destinationAddress } = req.body;
@@ -364,18 +443,25 @@ export const FiatController = {
             const quoteData = await quoteRes.json().catch(() => ({}));
             if (!quoteRes.ok) throw new Error(`[Offramp Quote] ${quoteData.error || quoteData.message || "Failed to secure offramp liquidity quote."}`);
 
-            const activeOrderId = quoteData.data?.orderId || quoteData.orderId;
-            const bingtellarDepositAddress = quoteData.depositAddress || quoteData.data?.depositAddress || process.env.BINGTELLAR_LIQUIDITY_WALLET;
+            const quoteBody = quoteData.data || quoteData;
+            const activeOrderId = quoteBody.orderId;
+            const bingtellarDepositAddress =
+                quoteBody.depositInstructions?.depositAddress ||
+                quoteBody.depositAddress ||
+                process.env.BINGTELLAR_LIQUIDITY_WALLET;
 
             if (!activeOrderId || !bingtellarDepositAddress) throw new Error("Provider failed to return an orderId or liquidity address.");
 
-            const lockedFiatPayout = quoteData.data?.fiatAmountExpected || quoteData.fiatAmountExpected || (usdcAmount * currencyConfig.rateToFiat);
-            const executedRate = quoteData.data?.exchangeRate || quoteData.exchangeRate || (lockedFiatPayout / usdcAmount);
+            const executedRate = Number(quoteBody.exchangeRate || clientExchangeRate || currencyConfig.rateToFiat);
+            const grossFiatNum = Number(quoteBody.grossPayout?.amount ?? (usdcAmount * executedRate));
+            const netFiatNum = Number(quoteBody.guaranteedPayout?.amount ?? quoteBody.fiatAmountExpected ?? (clientNetFiat ?? grossFiatNum));
+            const authoritativeRailFee = Number(Math.max(0, grossFiatNum - netFiatNum).toFixed(2));
 
-            const finalExchangeRate = clientExchangeRate || executedRate;
-            const finalRailFee = clientRailFee !== undefined ? clientRailFee : (fiatCurrency === 'NGN' ? 50.00 : 0.00);
-            const finalNetFiat = clientNetFiat !== undefined ? clientNetFiat : (lockedFiatPayout - finalRailFee);
-            const finalGrossFiat = (usdcAmount * finalExchangeRate).toFixed(2);
+            const finalExchangeRate = executedRate;
+            const finalRailFee = authoritativeRailFee;
+            const finalNetFiat = Number(netFiatNum.toFixed(2));
+            const finalGrossFiat = grossFiatNum.toFixed(2);
+            const lockedFiatPayout = finalNetFiat;
             const internalReferenceId = `WD-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
             // =========================================================

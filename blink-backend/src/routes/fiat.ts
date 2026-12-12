@@ -38,17 +38,38 @@ const initiateDepositSchema = z.object({
 
 const initiateWithdrawalSchema = z.object({
   body: z.object({
-    userId: z.string(), 
+    userId: z.string(),
     usdcAmount: z.number().positive(),
     fiatCurrency: z.string().length(3).toUpperCase(),
     paymentMethod: z.enum(['bank_transfer', 'mobile_money']),
     recipientDetails: z.object({
-      bankName: z.string().optional(), 
+      bankName: z.string().optional(),
+      bankCode: z.string().optional(),
       accountNumber: z.string().optional(),
       phoneNumber: z.string().optional(),
-      accountName: z.string().optional(), 
+      accountName: z.string().optional(),
+      email: z.string().optional(),
     }),
-    signedXdr: z.string().min(50) 
+    signedXdr: z.string().min(50),
+    clientExchangeRate: z.number().optional(),
+    clientRailFee: z.number().optional(),
+    clientNetFiat: z.number().optional(),
+  }),
+});
+
+const offrampQuoteSchema = z.object({
+  body: z.object({
+    claimId: z.string().optional(),
+    amount: z.number().positive(),
+    targetCurrency: z.string().length(3).toUpperCase(),
+    paymentMethod: z.enum(['bank', 'bank_transfer', 'mobile_money']),
+    recipientDetails: z.object({
+      accountName: z.string().optional(),
+      accountNumber: z.string().optional(),
+      phoneNumber: z.string().optional(),
+      bankCode: z.string().min(1),
+      email: z.string().optional(),
+    }),
   }),
 });
 
@@ -90,5 +111,8 @@ router.post('/momo/resolve', oracleLimiter, FiatController.resolveMobileAccount)
 // 🌟 5. UNIVERSAL INSTITUTIONS & LOOKUP ORACLES
 router.get('/institutions', oracleLimiter, FiatController.getInstitutions);
 router.post('/institutions/lookup', oracleLimiter, validate(resolveInstitutionAccountSchema), FiatController.resolveInstitutionAccount);
+
+// 🌟 6. LIVE BASECOR OFFRAMP QUOTE PREVIEW (Dual-Context: Claim Portal OR Authenticated Dashboard)
+router.post('/offramp/quote', oracleLimiter, validate(offrampQuoteSchema), FiatController.getOfframpQuote);
 
 export default router;

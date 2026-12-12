@@ -150,7 +150,7 @@ export const EscrowController = {
       const isInternalUser = targetUserRecord.length > 0;
       const targetUserId = isInternalUser ? targetUserRecord[0].id : null;
 
-      // 🌟 REFACTORED 1: Proper Postgres ACID Transaction
+      // REFACTORED 1: Proper Postgres ACID Transaction
       const [userUpdateRes, newEscrowRes] = await db.transaction(async (tx) => {
         const upUser = await tx.update(users)
           .set({ balance: sql`${users.balance} - ${trueTotalDeductionStr}` })
@@ -317,7 +317,7 @@ export const EscrowController = {
         throw new Error("Insufficient funds for bulk payment");
       }
 
-      // 🌟 REFACTORED 2: Proper Postgres ACID Transaction
+      // REFACTORED 2: Proper Postgres ACID Transaction
       const batchResults = await db.transaction(async (tx) => {
         const upUser = await tx.update(users)
           .set({ balance: sql`${users.balance} - ${totalAggregateDeduction}` })
@@ -507,7 +507,7 @@ export const EscrowController = {
       const currentTimeline = typeof escrowRecord.timeline === 'string' ? JSON.parse(escrowRecord.timeline) : (escrowRecord.timeline || []);
       const updatedTimeline = [...currentTimeline, { state: "claim_canceled", timestamp: new Date().toISOString(), metadata: { notes: reason || "Sender manually cancelled." } }];
 
-      // 🌟 REFACTORED 3: Proper Postgres ACID Transaction
+      // REFACTORED 3: Proper Postgres ACID Transaction
       try {
         await db.transaction(async (tx) => {
           await tx.update(escrows).set({ status: 'claim_canceled', lockedAt: null as any, timeline: updatedTimeline }).where(eq(escrows.id, escrowRecord.id));
@@ -932,6 +932,10 @@ export const EscrowController = {
       let basecorReference: string | undefined = undefined;
       let basecorStatus: string | undefined = undefined;
       let executeErrorMsg: string | undefined = undefined;
+      let authoritativeFiatAmount: number | undefined = fiatAmount ? Number(fiatAmount) : undefined;
+      let authoritativeExchangeRate: number | undefined = exchangeRate ? Number(exchangeRate) : undefined;
+      let authoritativeRailFee: number | undefined = railFee !== undefined ? Number(railFee) : undefined;
+      let authoritativeGrossFiat: number | undefined = undefined;
 
       if (isFiatClaim) {
         const BINGTELLAR_API_URL = process.env.BINGTELLAR_API_URL;
@@ -966,12 +970,25 @@ export const EscrowController = {
         });
 
         const quoteData = await quoteRes.json().catch(() => ({}));
-        bingtellarOrderId = quoteData.orderId || quoteData.data?.orderId;
-        const bingtellarDepositAddress = quoteData.depositAddress || quoteData.data?.depositAddress || process.env.BINGTELLAR_LIQUIDITY_WALLET;
+        const quoteBody = quoteData.data || quoteData;
+        bingtellarOrderId = quoteBody.orderId;
+        const bingtellarDepositAddress =
+          quoteBody.depositInstructions?.depositAddress ||
+          quoteBody.depositAddress ||
+          process.env.BINGTELLAR_LIQUIDITY_WALLET;
 
         if (!quoteRes.ok || !bingtellarOrderId || !bingtellarDepositAddress) {
           logger.error({ quoteStatus: quoteRes.status, quoteData, claimId }, "[Offramp] Basecor quote rejected.");
           throw new Error(`${quoteData.message || quoteData.error || "Fiat provider rejected quote."}`);
+        }
+
+        if (quoteBody.exchangeRate) authoritativeExchangeRate = Number(quoteBody.exchangeRate);
+        if (quoteBody.grossPayout?.amount !== undefined) authoritativeGrossFiat = Number(quoteBody.grossPayout.amount);
+        if (quoteBody.guaranteedPayout?.amount !== undefined) {
+          authoritativeFiatAmount = Number(quoteBody.guaranteedPayout.amount);
+          if (authoritativeGrossFiat !== undefined) {
+            authoritativeRailFee = Number(Math.max(0, authoritativeGrossFiat - authoritativeFiatAmount).toFixed(2));
+          }
         }
 
         if (escrowData.contractId && !escrowData.contractId.includes("MOCK")) {
@@ -1050,7 +1067,7 @@ export const EscrowController = {
               metadata: { notes: `USDC released on-chain; awaiting bank payout confirmation (${basecorReference || bingtellarOrderId}).` }
             };
 
-      // 🌟 REFACTORED 4: Proper Postgres ACID Transaction
+      // REFACTORED 4: Proper Postgres ACID Transaction
       try {
         await db.transaction(async (tx) => {
           await tx.update(escrows).set({
@@ -1067,10 +1084,10 @@ export const EscrowController = {
               status: isFiatClaim ? 'processing' : 'completed',
               trackingState: isFiatClaim ? 'fiat_processing' : 'delivered',
               txHash: stellarTxHash,
-              fiatAmount: fiatAmount ? fiatAmount.toString() : undefined,
+              fiatAmount: authoritativeFiatAmount !== undefined ? authoritativeFiatAmount.toFixed(2) : undefined,
               fiatCurrency: fiatCurrency || undefined,
-              exchangeRate: exchangeRate ? exchangeRate.toString() : undefined,
-              railFee: railFee ? railFee.toString() : undefined,
+              exchangeRate: authoritativeExchangeRate !== undefined ? authoritativeExchangeRate.toString() : undefined,
+              railFee: authoritativeRailFee !== undefined ? authoritativeRailFee.toFixed(2) : undefined,
               network: paymentMethod || "external_wallet",
               metadata: {
                 recipientDetails,
@@ -1078,6 +1095,7 @@ export const EscrowController = {
                 basecorReference,
                 basecorStatus,
                 executeErrorMsg,
+                grossFiatAmount: authoritativeGrossFiat !== undefined ? authoritativeGrossFiat.toFixed(2) : undefined,
                 yieldDistributed: actualYieldEarned,
                 exactUsdcOutput: exactUsdcPayout,
                 strategyLoss: exactUsdcPayout < principal ? (principal - exactUsdcPayout) : 0
@@ -1548,7 +1566,7 @@ export const EscrowController = {
       const currentTimeline = typeof escrowRecord.timeline === 'string' ? JSON.parse(escrowRecord.timeline) : (escrowRecord.timeline || []);
       const updatedTimeline = [...currentTimeline, { state: "Admin_Force_Cancelled", timestamp: new Date().toISOString(), metadata: { notes: reason || "Admin executed override." } }];
 
-      // 🌟 REFACTORED 6: Proper Postgres ACID Transaction
+      // REFACTORED 6: Proper Postgres ACID Transaction
       try {
         await db.transaction(async (tx) => {
           await tx.update(escrows).set({ status: 'claim_canceled', lockedAt: null as any, timeline: updatedTimeline }).where(eq(escrows.id, escrowRecord.id));

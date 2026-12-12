@@ -237,31 +237,131 @@ export const AcceptPayment = ({ paymentData, apy = null, onSuccess }: AcceptPaym
 
   const totalUsdcPayout = paymentData.amount + finalYieldEarned;
 
+  const [liveQuote, setLiveQuote] = useState<{
+    exchangeRate: number;
+    grossFiat: number;
+    netFiat: number;
+    railFee: number;
+    currency: string;
+    expiresAt: string | null;
+  } | null>(null);
+  const [isFetchingQuote, setIsFetchingQuote] = useState(false);
+
+  useEffect(() => {
+    setLiveQuote(null);
+
+    const cleanAcct = (paymentInfo.accountNumber || "").trim();
+    const cleanName = (paymentInfo.accountName || "").trim();
+    const cleanBankCode = (paymentInfo.providerCode || "").trim();
+
+    if (
+      !payoutMethod ||
+      payoutMethod === "external_wallet" ||
+      !currencyCode ||
+      currencyCode.length !== 3 ||
+      totalUsdcPayout <= 0 ||
+      !cleanBankCode ||
+      cleanAcct.length < 6 ||
+      cleanName.length < 2
+    ) {
+      setIsFetchingQuote(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setIsFetchingQuote(true);
+      try {
+        const res = await fetch(`${API_BASE}/fiat/offramp/quote`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            claimId: paymentData.id,
+            amount: Number(totalUsdcPayout.toFixed(6)),
+            targetCurrency: currencyCode.toUpperCase(),
+            paymentMethod: payoutMethod,
+            recipientDetails: {
+              accountName: cleanName,
+              accountNumber: cleanAcct,
+              phoneNumber: payoutMethod === "mobile_money" ? cleanAcct : undefined,
+              bankCode: cleanBankCode,
+              email,
+            },
+          }),
+        });
+
+        const payload = await res.json().catch(() => null);
+        if (res.ok && payload?.data) {
+          setLiveQuote(payload.data);
+        }
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          console.warn("[Quote Preview] Falling back to indicative rate:", err?.message);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsFetchingQuote(false);
+        }
+      }
+    }, 450);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    payoutMethod,
+    currencyCode,
+    totalUsdcPayout,
+    paymentData.id,
+    paymentInfo.providerCode,
+    paymentInfo.accountNumber,
+    paymentInfo.accountName,
+    email,
+  ]);
+
   const exchangeRate = useMemo(() => {
     if (payoutMethod === 'external_wallet') return 1;
+    if (liveQuote && liveQuote.currency === currencyCode && liveQuote.exchangeRate > 0) {
+      return liveQuote.exchangeRate;
+    }
     if (fiatConfig && currencyCode && fiatConfig[currencyCode]) return fiatConfig[currencyCode].rateToFiat || fiatConfig[currencyCode].rateToUsdc;
     const fallback = FIAT_CURRENCIES.find(c => c.code === currencyCode);
     return fallback ? fallback.withdrawalRate : 1;
-  }, [currencyCode, fiatConfig, payoutMethod]);
+  }, [currencyCode, fiatConfig, payoutMethod, liveQuote]);
 
   const railFee = useMemo(() => {
+    if (payoutMethod === "external_wallet") {
+      return paymentInfo.providerName !== "Stellar" ? 1.50 : 0.00;
+    }
+    if (liveQuote && liveQuote.currency === currencyCode) {
+      return liveQuote.railFee;
+    }
     if (payoutMethod === "bank" && currencyCode === "NGN") return 50.00;
     if (payoutMethod === "mobile_money" && currencyCode === "KES") return 50.00;
     if (payoutMethod === "mobile_money" && currencyCode === "GHS") return 1.00;
-    if (payoutMethod === "external_wallet" && paymentInfo.providerName !== "Stellar") return 1.50; 
     return 0.00;
-  }, [payoutMethod, currencyCode, paymentInfo.providerName]);
+  }, [payoutMethod, currencyCode, paymentInfo.providerName, liveQuote]);
 
   const amounts = useMemo(() => {
     if (payoutMethod === 'external_wallet') {
       const net = Math.max(0, totalUsdcPayout - railFee);
-      return { gross: totalUsdcPayout, fee: railFee, net, symbol: 'USDC' };
-    } else {
-      const grossFiat = totalUsdcPayout * exchangeRate;
-      const netFiat = Math.max(0, grossFiat - railFee);
-      return { gross: grossFiat, fee: railFee, net: netFiat, symbol: currencyCode };
+      return { gross: totalUsdcPayout, fee: railFee, net, symbol: 'USDC', isLive: true };
     }
-  }, [totalUsdcPayout, exchangeRate, railFee, payoutMethod, currencyCode]);
+    if (liveQuote && liveQuote.currency === currencyCode) {
+      return {
+        gross: liveQuote.grossFiat,
+        fee: liveQuote.railFee,
+        net: liveQuote.netFiat,
+        symbol: currencyCode,
+        isLive: true,
+      };
+    }
+    const grossFiat = totalUsdcPayout * exchangeRate;
+    const netFiat = Math.max(0, grossFiat - railFee);
+    return { gross: grossFiat, fee: railFee, net: netFiat, symbol: currencyCode, isLive: false };
+  }, [totalUsdcPayout, exchangeRate, railFee, payoutMethod, currencyCode, liveQuote]);
 
   const formattedCreatedDate = useMemo(() => {
     return new Date(paymentData.dateCreated).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -1097,15 +1197,23 @@ export const AcceptPayment = ({ paymentData, apy = null, onSuccess }: AcceptPaym
                       )}
                       <div className="flex justify-between text-[13px] font-medium text-[#4B5563]">
                         <span>Gross Conversion</span>
-                        <span className="text-[#111827]">{amounts.symbol} {amounts.gross.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                        <span className="text-[#111827]">
+                          {amounts.symbol} {amounts.gross.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </span>
                       </div>
                       <div className="flex justify-between text-[13px] font-medium text-amber-600">
-                        <span>Rail Fee</span>
-                        <span>-{amounts.symbol} {amounts.fee.toFixed(2)}</span>
+                        <span>{amounts.isLive ? "Rail Fee" : "Est. Rail Fee"}</span>
+                        <span>
+                          {isFetchingQuote
+                            ? "Fetching live quote..."
+                            : `-${amounts.symbol} ${amounts.fee.toFixed(2)}`}
+                        </span>
                       </div>
                       <div className="flex justify-between text-[15px] font-bold text-[#111827] pt-2 border-t border-[#E5E7EB]">
-                        <span>You'll receive</span>
-                        <span className="text-green-600">{amounts.symbol} {amounts.net.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                        <span>{amounts.isLive ? "You'll receive" : "Est. payout"}</span>
+                        <span className="text-green-600">
+                          {amounts.symbol} {amounts.net.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </span>
                       </div>
                     </div>
 
