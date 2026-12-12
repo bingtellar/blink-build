@@ -87,6 +87,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
     defindexVaultAddress?: string | null;
     verifiedAt?: string;
   } | null>(null);
+  const [isYieldDetailsOpen, setIsYieldDetailsOpen] = useState(false);
 
   // DYNAMIC EXPLORER ROUTING: Automatically swaps between Testnet and Mainnet
   const explorerNetwork = IS_MAINNET ? 'public' : 'testnet';
@@ -101,7 +102,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
     
     if (!freshRaw) return transaction;
 
-    // 🌟 PRESERVE THE STITCHED STATUS FROM HISTORY PAGE
+    // PRESERVE THE STITCHED STATUS FROM HISTORY PAGE
     const isProgression = freshRaw.status === 'completed' || freshRaw.status === 'failed' || freshRaw.status === 'cancelled';
 
     return { 
@@ -114,7 +115,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
 
   console.log("RAW LIVE TX PAYLOAD:", liveTx);
 
-  // 🌟 RESTORED & PERFECTED: The Missing Mapping Engine
+  // RESTORED & PERFECTED: The Missing Mapping Engine
   const fetchAndSyncData = useCallback(async () => {
     if (!isOpen || !liveTx) return;
 
@@ -155,7 +156,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
 
             // 3. Resilient Mapping Engine
             const mappedItems: ClaimItem[] = childEscrows.map((child: any) => {
-                // 🌟 TITANIUM WSOD GUARDS FOR JSON PARSING
+                // TITANIUM WSOD GUARDS FOR JSON PARSING
                 let childTimeline: any[] = [];
                 try { 
                     const raw = typeof child.timeline === 'string' ? JSON.parse(child.timeline) : (child.timeline || []); 
@@ -171,7 +172,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
                 const actualTxHash = timelineTxHash || child.claimHash || child.contractId || "";
                 const resolvedContractId = timelineContractId || child.contractId || (actualTxHash.startsWith("C") && actualTxHash.length === 56 ? actualTxHash : "");
 
-                // 🌟 NORMALIZATION AND HEALING LOGIC
+                // NORMALIZATION AND HEALING LOGIC
                 const hasFailedEvent = childTimeline.some((evt: any) => {
                     const s = String(evt?.state || '').toLowerCase();
                     return s.includes('fail') || s.includes('expire');
@@ -181,7 +182,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
                 const rawStatus = String(child.status || '').toLowerCase();
                 let derivedStatus = rawStatus || 'pending';
                 
-                // 🌟 Universal Healing: Catch both Failures and Cancellations
+                // Universal Healing: Catch both Failures and Cancellations
                 if (hasCancelledEvent && derivedStatus !== 'cancelled') {
                     derivedStatus = 'cancelled';
                 } else if (hasFailedEvent && derivedStatus !== 'failed') {
@@ -232,7 +233,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
       try { parsedNoteMetadata = JSON.parse(liveTx.note); } catch (e) {}
     }
 
-    // 🌟 TITANIUM WSOD GUARDS FOR JSON PARSING
+    // TITANIUM WSOD GUARDS FOR JSON PARSING
     let parsedTimeline: any[] = [];
     try { 
         const raw = typeof liveTx.timeline === 'string' ? JSON.parse(liveTx.timeline) : (liveTx.timeline || []); 
@@ -298,7 +299,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
 
     const finalEmail = txEmails[0] || fallbackEmail || "N/A";
     
-    // 🌟 HEALING AND NORMALIZATION LOGIC FOR SINGLE ESCROW
+    // HEALING AND NORMALIZATION LOGIC FOR SINGLE ESCROW
     const hasFailedEvent = parsedTimeline.some((evt: any) => {
         const s = String(evt?.state || '').toLowerCase();
         return s.includes('fail') || s.includes('expire');
@@ -367,8 +368,9 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
 
   const selectedClaim = claimItems.find(c => c.id === selectedClaimId) || claimItems[0];
 
-  // 🌟 LIVE YIELD ORACLE EFFECT
+  // LIVE YIELD ORACLE EFFECT
   useEffect(() => {
+    setIsYieldDetailsOpen(false);
     if (!isOpen || !selectedClaim?.reference) return;
 
     const isTerminal = ['completed', 'successful', 'failed', 'cancelled', 'claim_canceled', 'rejected', 'expired'].includes(selectedClaim.status?.toLowerCase() || '');
@@ -525,7 +527,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
       }
       let currentSeq = BigInt(baseAccount.sequenceNumber());
 
-      // 🌟 3. Process Each Cancellation (UPDATED STRICT ENFORCEMENT)
+      // 3. Process Each Cancellation (UPDATED STRICT ENFORCEMENT)
       for (const id of selectedCancelIds) {
         const claimToCancel = claimItems.find(c => c.id === id);
         if (!claimToCancel?.reference) continue;
@@ -628,7 +630,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
     }
   };
 
-  // 🌟 PERFECTED MODAL DISPLAY MAPPING
+  // PERFECTED MODAL DISPLAY MAPPING
   const getStatusDisplay = (status: string, trackingState: string) => {
     const s = String(status || '').toLowerCase();
     const t = String(trackingState || '').toLowerCase();
@@ -640,7 +642,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
     
     if (t === 'claim_started' || t === 'claim_processing' || s === 'claiming') return { text: 'Claiming', color: 'bg-[#D97706]' };
     
-    // 🌟 THE FIX: Explicitly catch 'in_escrow' and 'active' to return the Blue Escrow Badge
+    // Explicitly catch 'in_escrow' and 'active' to return the Blue Escrow Badge
     if (s === 'active' || s === 'ready' || s === 'in_escrow') return { text: 'In Escrow', color: 'bg-[#2775CA]' };
     
     if (s === 'processing' || s === 'pending') return { text: 'Processing', color: 'bg-[#EAB308]' };
@@ -734,15 +736,15 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
           </div>
         </div>
       )}
-      {/* 🌟 END PIN MODAL */}
+      {/* END PIN MODAL */}
       
-      {/* 🌟 FIX: Dynamically switch width between 960px and 520px with a smooth transition */}
+      {/* Dynamically switch width between 960px and 520px with a smooth transition */}
       <div className={`relative bg-white w-full ${isSidebarOpen ? 'md:w-[960px]' : 'md:w-[520px]'} h-[95vh] md:h-[98vh] mt-auto md:mt-[1vh] md:mr-[1vw] rounded-t-[24px] md:rounded-[24px] shadow-2xl flex flex-col md:flex-row overflow-hidden z-[101] animate-drawer-bottom md:animate-drawer-right transition-[width] duration-300 ease-in-out`}>
         
         {/* ========================================================= */}
         {/* LEFT PANE: MASTER LIST */}
         {/* ========================================================= */}
-        {/* 🌟 FIX: Hide the entire left pane if the sidebar is closed */}
+        {/* Hide the entire left pane if the sidebar is closed */}
         <div className={`w-full md:w-[440px] shrink-0 flex flex-col h-full bg-white p-6 md:p-8 ${isMobileDetailView ? 'hidden' : 'flex'} ${isSidebarOpen ? 'md:flex' : 'md:hidden'}`}>
           <div className="flex items-center justify-between mb-6 shrink-0">
             <div>
@@ -839,7 +841,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
               </button>
             </div>
           )}
-          {/* 🌟 END NOTIFICATION TOAST 🌟 */}
+          {/* END NOTIFICATION TOAST */}
 
 
           <div className="md:hidden border-b border-[#EAEAEA] flex items-center gap-3 pb-4 mb-4 shrink-0 bg-white z-10 px-6 pt-6">
@@ -870,19 +872,19 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
                 <div className="space-y-3 mb-5 pb-5 border-b border-[#EAEAEA]">
                   <div className="flex justify-between text-[13px]">
                     <span className="text-[#757575]">Total Number of transaction</span>
-                    {/* 🌟 THE FIX: Update to cancellable claims */}
+                    {/* Update to cancellable claims */}
                     <span className="font-medium text-[#1A1A1A]">{cancellableClaims.length} Transactions</span>
                   </div>
                   <div className="flex justify-between text-[13px]">
                     <span className="text-[#757575]">Total amount</span>
-                    {/* 🌟 THE FIX: Update to cancellable amount */}
+                    {/* Update to cancellable amount */}
                     <span className="font-medium text-[#1A1A1A]">{totalCancellableAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD</span>
                   </div>
                 </div>
 
                 <h4 className="text-[12px] text-[#757575] font-medium mb-3">Recipient(s)</h4>
                 <div className="space-y-3">
-                  {/* 🌟 THE FIX: Map over the secure cancellableClaims array */}
+                  {/* Map over the secure cancellableClaims array */}
                   {cancellableClaims.length === 0 ? (
                     <p className="text-[13px] text-[#A3A3A3]">No eligible recipients available for cancellation.</p>
                   ) : (
@@ -895,7 +897,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
                               {isChecked && <Check size={10} className="text-white" strokeWidth={3} />}
                             </div>
                             <p className="text-[14px] text-[#1A1A1A] font-medium mb-1">
-                              {/* 🌟 THE FIX: Map using the local 'claim' object, not the global 'selectedClaim' */}
+                              {/* Map using the local 'claim' object, not the global 'selectedClaim' */}
                               Transfer to {claim.email !== 'N/A' && claim.email !== 'Unknown' ? claim.email : claim.name}
                             </p>
                           </div>
@@ -971,12 +973,12 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
                   <h4 className="text-[12px] font-bold text-[#878787] uppercase tracking-wider mb-6">Transfer Status</h4>
                   
                   <div className="relative pl-2">
-                    {/* 🌟 UX FIX: Perfectly centered vertical timeline line (8px padding + 10px icon center - 0.5px line width) */}
+                    {/* Perfectly centered vertical timeline line (8px padding + 10px icon center - 0.5px line width) */}
                     <div className="absolute left-[17.5px] top-[10px] bottom-[15px] w-[1px] bg-[#D1D1D1] z-0" />
                     
                     <div className="space-y-6">
                       
-                      {/* 🌟 UX FIX: Sleek continuity indicator at the top */}
+                      {/* Sleek continuity indicator at the top */}
                       {actualTimelineEvents.length > 3 && !showTimelineFull && (
                         <div className="flex gap-4 relative z-10 animate-in fade-in duration-300">
                           <div className="w-5 h-5 rounded-full bg-[#F9FAFB] border-[2px] border-[#EAEAEA] flex items-center justify-center shrink-0 mt-0.5 ring-[6px] ring-[#F9FAFB]" />
@@ -1024,7 +1026,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
                     </div>
                   </div>
 
-                  {/* 🌟 UX FIX: Invisible fade gradient and weightless text expander */}
+                  {/* Invisible fade gradient and weightless text expander */}
                   {actualTimelineEvents.length > 3 && (
                     <div className="relative mt-1 pt-6 flex justify-center">
                       {/* Soft gradient mask to blend the list into the button area */}
@@ -1079,7 +1081,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
                     <span className="font-bold text-[#1A1A1A]">{(selectedClaim.amount + selectedClaim.feeAmount).toLocaleString("en-US", { minimumFractionDigits: 2 })} USDC</span>
                   </div>
 
-                  {/* 🌟 Live On-Chain Yield & DeFindex Proof */}
+                  {/* Live On-Chain Yield & Collapsible DeFindex Proof */}
                     {(() => {
                       const isTerminal = ['completed', 'successful', 'failed', 'cancelled', 'claim_canceled', 'rejected', 'expired'].includes(selectedClaim.status?.toLowerCase() || '');
                       const settledYield = selectedClaim.yieldEarned || 0;
@@ -1089,6 +1091,7 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
 
                       const displayYield = isTerminal ? settledYield : (liveYield ?? 0);
                       const stroopsNum = !isTerminal && onChainTruth?.yieldStroops ? Number(onChainTruth.yieldStroops) : 0;
+                      const canExpandProof = !isTerminal && Boolean(onChainTruth);
 
                       return (
                         <div className="pb-2.5 mb-2 border-b border-[#EAEAEA] space-y-2">
@@ -1100,20 +1103,35 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
                               Yield Earned
                               {isYieldFetching && <Loader2 size={12} className="animate-spin text-[#3BA66A]" />}
                             </span>
-                            <div className="text-right">
+                            <div className="flex items-center justify-end gap-1.5">
                               <span className="font-bold text-[#3BA66A] tabular-nums">
                                 +{formatYieldUsdc(displayYield)} USDC
                               </span>
                               {stroopsNum > 0 && (
-                                <span className="ml-1.5 text-[11px] font-medium text-[#2E8555] bg-[#EAF7EF] px-1.5 py-0.5 rounded-md tabular-nums">
+                                <span className="text-[11px] font-medium text-[#2E8555] bg-[#EAF7EF] px-1.5 py-0.5 rounded-md tabular-nums">
                                   {stroopsNum.toLocaleString("en-US")} stroops
                                 </span>
+                              )}
+                              {canExpandProof && (
+                                <button
+                                  type="button"
+                                  onClick={() => setIsYieldDetailsOpen((prev) => !prev)}
+                                  aria-expanded={isYieldDetailsOpen}
+                                  aria-label={isYieldDetailsOpen ? "Hide yield details" : "Show yield details"}
+                                  title={isYieldDetailsOpen ? "Hide vault proof" : "View live vault proof"}
+                                  className="p-1 rounded-md text-[#2E8555] bg-[#EAF7EF] hover:bg-[#DCF2E4] transition-colors flex items-center justify-center cursor-pointer"
+                                >
+                                  <ChevronDown
+                                    size={13}
+                                    className={`transition-transform duration-200 ${isYieldDetailsOpen ? "rotate-180" : ""}`}
+                                  />
+                                </button>
                               )}
                             </div>
                           </div>
 
-                          {!isTerminal && onChainTruth && (
-                            <div className="rounded-xl bg-[#F7FBF8] border border-[#DCF2E4] p-2.5 text-[11.5px] space-y-1">
+                          {canExpandProof && isYieldDetailsOpen && onChainTruth && (
+                            <div className="rounded-xl bg-[#F7FBF8] border border-[#DCF2E4] p-2.5 text-[11.5px] space-y-1 animate-in fade-in slide-in-from-top-1 duration-150">
                               <div className="flex justify-between items-center text-[#52606D]">
                                 <span>Principal Locked</span>
                                 <span className="font-medium text-[#1A1A1A] tabular-nums">
