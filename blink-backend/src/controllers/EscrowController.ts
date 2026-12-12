@@ -757,6 +757,7 @@ export const EscrowController = {
   },
 
   processClaim: async (req: Request, res: Response) => {
+    let onChainClaimExecuted = false;
     try {
       const claimId = req.params.claimId as string;
       const { encrypted_token, recipient_wallet, fiatAmount, fiatCurrency, paymentMethod, exchangeRate, railFee, recipientDetails } = req.body;
@@ -811,15 +812,32 @@ export const EscrowController = {
             const BINGTELLAR_API_URL = process.env.BINGTELLAR_API_URL;
             const BINGTELLAR_API_KEY = process.env.BINGTELLAR_API_KEY;
 
-            const bingtellarRes = await fetch(`${BINGTELLAR_API_URL}/api/v1/b2b/offramp/orders/${claimId}`, {
-              headers: { "x-api-key": BINGTELLAR_API_KEY! }
-            });
+            const linkedTx = await db.select({ metadata: transactions.metadata })
+              .from(transactions)
+              .where(eq(transactions.reference, claimId))
+              .limit(1);
+            const txMeta: any = linkedTx[0]?.metadata
+              ? (typeof linkedTx[0].metadata === 'string' ? JSON.parse(linkedTx[0].metadata) : linkedTx[0].metadata)
+              : null;
+            const storedOrderId = txMeta?.bingtellarOrderId || txMeta?.orderId;
 
-            if (bingtellarRes.ok) {
-              const orderData = await bingtellarRes.json();
-              if (orderData.status === 'completed' || orderData.status === 'processing') {
-                await db.update(escrows).set({ status: 'claim_completed' }).where(eq(escrows.claimId, claimId));
-                return res.json({ status: "success", message: "Funds have already been successfully routed to your bank." });
+            if (storedOrderId && BINGTELLAR_API_URL && BINGTELLAR_API_KEY) {
+              const bingtellarRes = await fetch(`${BINGTELLAR_API_URL}/api/v1/b2b/orders/${storedOrderId}`, {
+                headers: { "x-api-key": BINGTELLAR_API_KEY }
+              });
+
+              if (bingtellarRes.ok) {
+                const orderData = await bingtellarRes.json();
+                const orderStatus = String(orderData?.data?.status || orderData?.status || '').toUpperCase();
+
+                if (orderStatus === 'COMPLETED') {
+                  await db.update(escrows).set({ status: 'claim_completed', claimedAt: new Date() }).where(eq(escrows.claimId, claimId));
+                  return res.json({ status: "success", message: "Funds have already been successfully routed to your bank." });
+                }
+
+                if (['PROCESSING', 'AWAITING_CRYPTO_DEPOSIT', 'AWAITING_CONFIRMATION', 'PENDING'].includes(orderStatus)) {
+                  return res.status(409).json({ error: "Fiat payout is already in progress with our settlement partner. Please check your bank shortly." });
+                }
               }
             }
           } catch {
@@ -848,7 +866,10 @@ export const EscrowController = {
             const onChainStatus = Array.isArray(parsedState?.status) ? parsedState.status[0] : parsedState?.status;
 
             if (String(onChainStatus || "").toLowerCase() === "claimed") {
-              await db.update(escrows).set({ status: 'claim_completed' }).where(eq(escrows.claimId, claimId));
+              if (paymentMethod && paymentMethod !== 'external_wallet') {
+                return res.status(409).json({ error: "Funds were released on-chain and fiat settlement is still being reconciled. Please contact support if not received shortly." });
+              }
+              await db.update(escrows).set({ status: 'claim_completed', claimedAt: new Date() }).where(eq(escrows.claimId, claimId));
               return res.json({ status: "success", message: "Funds have already been successfully claimed on-chain." });
             }
           } catch {
@@ -906,9 +927,13 @@ export const EscrowController = {
         if (exactUsdcPayout < principal) console.warn(`[ORACLE] Strategy Loss Detected! Payout slashed.`);
       }
 
+      const isFiatClaim = Boolean(paymentMethod && paymentMethod !== 'external_wallet');
       let bingtellarOrderId: string | undefined = undefined;
+      let basecorReference: string | undefined = undefined;
+      let basecorStatus: string | undefined = undefined;
+      let executeErrorMsg: string | undefined = undefined;
 
-      if (paymentMethod && paymentMethod !== 'external_wallet') {
+      if (isFiatClaim) {
         const BINGTELLAR_API_URL = process.env.BINGTELLAR_API_URL;
         const BINGTELLAR_API_KEY = process.env.BINGTELLAR_API_KEY;
 
@@ -940,12 +965,12 @@ export const EscrowController = {
           body: JSON.stringify(b2bPayload)
         });
 
-        const quoteData = await quoteRes.json();
+        const quoteData = await quoteRes.json().catch(() => ({}));
         bingtellarOrderId = quoteData.orderId || quoteData.data?.orderId;
         const bingtellarDepositAddress = quoteData.depositAddress || quoteData.data?.depositAddress || process.env.BINGTELLAR_LIQUIDITY_WALLET;
 
         if (!quoteRes.ok || !bingtellarOrderId || !bingtellarDepositAddress) {
-          console.error("\n❌ [BINGTELLAR API REJECTION]:", JSON.stringify(quoteData, null, 2));
+          logger.error({ quoteStatus: quoteRes.status, quoteData, claimId }, "[Offramp] Basecor quote rejected.");
           throw new Error(`${quoteData.message || quoteData.error || "Fiat provider rejected quote."}`);
         }
 
@@ -956,17 +981,44 @@ export const EscrowController = {
             String(escrowData.otp).trim(),
             escrowData.amountLocked as string
           );
+          onChainClaimExecuted = true;
         }
 
-        await fetch(`${BINGTELLAR_API_URL}/api/v1/b2b/offramp/execute`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-api-key": BINGTELLAR_API_KEY,
-            "x-idempotency-key": `exec_${bingtellarOrderId}`
-          },
-          body: JSON.stringify({ orderId: bingtellarOrderId, txHash: stellarTxHash, depositAddress: bingtellarDepositAddress })
-        });
+        // Submit on-chain txHash to Basecor without throwing before Postgres persists the claim state
+        try {
+          const execRes = await fetch(`${BINGTELLAR_API_URL}/api/v1/b2b/offramp/execute`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-api-key": BINGTELLAR_API_KEY,
+              "x-idempotency-key": `exec_${bingtellarOrderId}`
+            },
+            body: JSON.stringify({ orderId: bingtellarOrderId, txHash: stellarTxHash, depositAddress: bingtellarDepositAddress })
+          });
+
+          const execData = await execRes.json().catch(() => ({}));
+          basecorReference = execData?.data?.reference || execData?.reference;
+          basecorStatus = execData?.data?.status || execData?.status;
+
+          if (!execRes.ok) {
+            executeErrorMsg = execData?.message || execData?.error || `HTTP ${execRes.status}`;
+            logger.error(
+              { execStatus: execRes.status, execData, claimId, bingtellarOrderId, stellarTxHash },
+              "[Offramp] CRITICAL: Basecor /execute rejected after Soroban claim."
+            );
+          } else {
+            logger.info(
+              { claimId, bingtellarOrderId, basecorReference, basecorStatus, stellarTxHash },
+              "[Offramp] Basecor /execute submitted successfully."
+            );
+          }
+        } catch (execErr: any) {
+          executeErrorMsg = execErr?.message || "Network error calling Basecor /execute";
+          logger.error(
+            { err: execErr, claimId, bingtellarOrderId, stellarTxHash },
+            "[Offramp] CRITICAL: Network error submitting Basecor /execute after Soroban claim."
+          );
+        }
       } else {
         if (escrowData.contractId && !escrowData.contractId.includes("MOCK")) {
           stellarTxHash = await SorobanService.executeClaimTransaction(
@@ -975,26 +1027,45 @@ export const EscrowController = {
             String(escrowData.otp).trim(),
             escrowData.amountLocked as string
           );
+          onChainClaimExecuted = true;
         }
       }
 
       const completedAt = new Date();
+      const timelineEvent = !isFiatClaim
+        ? {
+            state: 'Settled',
+            timestamp: completedAt.toISOString(),
+            metadata: { notes: `Funds securely routed. Yield Generated: $${actualYieldEarned.toFixed(4)}` }
+          }
+        : executeErrorMsg
+          ? {
+              state: 'Payout_Execute_Failed',
+              timestamp: completedAt.toISOString(),
+              metadata: { notes: `USDC released on-chain (${stellarTxHash}), but fiat execution failed (${executeErrorMsg}). Support notified.` }
+            }
+          : {
+              state: 'Payout_Processing',
+              timestamp: completedAt.toISOString(),
+              metadata: { notes: `USDC released on-chain; awaiting bank payout confirmation (${basecorReference || bingtellarOrderId}).` }
+            };
 
       // 🌟 REFACTORED 4: Proper Postgres ACID Transaction
       try {
         await db.transaction(async (tx) => {
           await tx.update(escrows).set({
-            status: 'claim_completed',
+            status: isFiatClaim ? 'claim_processing' : 'claim_completed',
             tokenHash: null as any,
             claimHash: stellarTxHash,
             claimDate: completedAt,
-            claimedAt: completedAt,
-            timeline: sql`timeline || ${JSON.stringify([{ state: 'Settled', timestamp: completedAt.toISOString(), metadata: { notes: `Funds securely routed. Yield Generated: $${actualYieldEarned.toFixed(4)}` } }])}::jsonb`
+            ...(isFiatClaim ? {} : { claimedAt: completedAt }),
+            timeline: sql`timeline || ${JSON.stringify([timelineEvent])}::jsonb`
           }).where(eq(escrows.claimId, claimId));
 
           if (!escrowData.batchId) {
             await tx.update(transactions).set({
-              status: paymentMethod === 'external_wallet' ? 'completed' : 'processing',
+              status: isFiatClaim ? 'processing' : 'completed',
+              trackingState: isFiatClaim ? 'fiat_processing' : 'delivered',
               txHash: stellarTxHash,
               fiatAmount: fiatAmount ? fiatAmount.toString() : undefined,
               fiatCurrency: fiatCurrency || undefined,
@@ -1002,9 +1073,15 @@ export const EscrowController = {
               railFee: railFee ? railFee.toString() : undefined,
               network: paymentMethod || "external_wallet",
               metadata: {
-                recipientDetails, bingtellarOrderId, yieldDistributed: actualYieldEarned,
-                exactUsdcOutput: exactUsdcPayout, strategyLoss: exactUsdcPayout < principal ? (principal - exactUsdcPayout) : 0
-              }
+                recipientDetails,
+                bingtellarOrderId,
+                basecorReference,
+                basecorStatus,
+                executeErrorMsg,
+                yieldDistributed: actualYieldEarned,
+                exactUsdcOutput: exactUsdcPayout,
+                strategyLoss: exactUsdcPayout < principal ? (principal - exactUsdcPayout) : 0
+              } as any
             }).where(eq(transactions.reference, claimId));
           }
 
@@ -1048,6 +1125,21 @@ export const EscrowController = {
         });
       }
 
+      if (executeErrorMsg) {
+        await NotificationService.alertAdmin(
+          'fiat_alert',
+          'Basecor /execute Failed Post-Claim',
+          `Claim ${claimId} released $${exactUsdcPayout} USDC on-chain (${stellarTxHash}), but Basecor /execute failed for order ${bingtellarOrderId}: ${executeErrorMsg}`
+        ).catch(() => {});
+
+        return res.status(502).json({
+          error: "Funds were released on-chain, but bank payout submission encountered an error. Our team has been alerted to complete your payout.",
+          claim_id: claimId,
+          transaction_hash: stellarTxHash,
+          order_id: bingtellarOrderId
+        });
+      }
+
       if (!bingtellarOrderId) {
         try {
           const sender = await db.select({ email: users.email }).from(users).where(eq(users.id, escrowData.creatorId)).limit(1);
@@ -1072,10 +1164,23 @@ export const EscrowController = {
         }
       }
 
-      res.json({ status: "success", claim_id: claimId, transaction_hash: stellarTxHash, claimed_at: completedAt.toISOString() });
+      res.json({
+        status: "success",
+        payout_status: isFiatClaim ? "processing" : "completed",
+        claim_id: claimId,
+        transaction_hash: stellarTxHash,
+        order_id: bingtellarOrderId,
+        reference: basecorReference,
+        claimed_at: completedAt.toISOString()
+      });
     } catch (error: any) {
       const claimId = req.params.claimId as string;
       const errorMsg = error.message || "";
+
+      if (onChainClaimExecuted) {
+        logger.error({ err: error, claimId }, "[CRITICAL] Error after Soroban vault release; preserving claim_processing state.");
+        return res.status(500).json({ error: errorMsg || "Funds released on-chain, but payout finalization encountered an error. Support has been notified." });
+      }
 
       const isTimeout = errorMsg.toLowerCase().includes("timeout") ||
         errorMsg.toLowerCase().includes("timed out") ||

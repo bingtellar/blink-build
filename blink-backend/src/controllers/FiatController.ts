@@ -29,12 +29,16 @@ import {
   Transaction,
   Contract,
   Address,
+  Asset,
+  Operation,
   nativeToScVal,
   scValToNative
 } from '@stellar/stellar-sdk';
 import {
   NETWORK_PASSPHRASE,
   USDC_CONTRACT_ID,
+  USDC_ISSUER,
+  createHorizonServer,
   createSorobanServer,
 } from '../config/stellar';
 
@@ -73,6 +77,10 @@ const FIAT_CONFIG = {
 
 export const executeOnChainRefund = async (destinationAddress: string, amountUsdc: number, reason: string) => {
   try {
+    if (!Number.isFinite(amountUsdc) || amountUsdc <= 0) {
+      throw new Error(`Invalid refund amount: ${amountUsdc}`);
+    }
+
     const { networkPassphrase, nativeTokenId } = getStellarConfig();
     const treasurySecret = process.env.TREASURY_SECRET || process.env.PLATFORM_FUNDING_SECRET;
     if (!treasurySecret) throw new Error("Missing TREASURY_SECRET / PLATFORM_FUNDING_SECRET for refund");
@@ -103,13 +111,61 @@ export const executeOnChainRefund = async (destinationAddress: string, amountUsd
       throw new Error(`Refund broadcast rejected: ${JSON.stringify(sendResponse)}`);
     }
 
-    logger.info(`[Refund Engine] Refunded ${amountUsdc} USDC to ${destinationAddress}. Hash: ${sendResponse.hash}. Reason: ${reason}`);
+    // Poll Soroban until ledger finality before confirming refund
+    let txResult = await server.getTransaction(sendResponse.hash);
+    let attempts = 0;
+    while (txResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND && attempts < 20) {
+      await new Promise((r) => setTimeout(r, 1500));
+      txResult = await server.getTransaction(sendResponse.hash);
+      attempts++;
+    }
+
+    if (txResult.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+      throw new Error(`Refund failed on-chain (${txResult.status}): ${sendResponse.hash}`);
+    }
+
+    logger.info(`[Refund Engine] Confirmed refund of ${amountUsdc} USDC to ${destinationAddress}. Hash: ${sendResponse.hash}. Reason: ${reason}`);
     return sendResponse.hash;
   } catch (error: any) {
     logger.error(`[CRITICAL ALERT] Refund Engine failed: ${error.message}`);
-    await NotificationService.alertAdmin('fiat_alert', 'URGENT: Refund Failed', `System failed to auto-refund ${amountUsdc} USDC to ${destinationAddress}.`);
+    await NotificationService.alertAdmin('fiat_alert', 'URGENT: Refund Failed', `System failed to auto-refund ${amountUsdc} USDC to ${destinationAddress}. Error: ${error.message}`);
     return null;
   }
+};
+
+// Forwards USDC from Blink Treasury -> Basecor Liquidity Wallet via classic Stellar Payment
+// so Bingtellar Basecor's Horizon watcher confirms the deposit immediately.
+const forwardTreasuryToLiquidityWallet = async (destinationAddress: string, amountUsdc: number): Promise<string> => {
+  const treasurySecret = process.env.TREASURY_SECRET;
+  if (!treasurySecret) throw new Error("CRITICAL: TREASURY_SECRET is missing for liquidity settlement.");
+
+  const treasuryKeypair = Keypair.fromSecret(treasurySecret);
+  if (treasuryKeypair.publicKey() === destinationAddress) {
+    throw new Error("Forward skipped: destination equals treasury address.");
+  }
+
+  const horizon = createHorizonServer();
+  const treasuryAccount = await horizon.loadAccount(treasuryKeypair.publicKey());
+  const usdcAsset = new Asset("USDC", USDC_ISSUER);
+
+  const forwardTx = new TransactionBuilder(treasuryAccount, {
+    fee: "100000",
+    networkPassphrase: NETWORK_PASSPHRASE,
+  })
+    .addOperation(
+      Operation.payment({
+        destination: destinationAddress,
+        asset: usdcAsset,
+        amount: amountUsdc.toFixed(7),
+      })
+    )
+    .setTimeout(60)
+    .build();
+
+  forwardTx.sign(treasuryKeypair);
+  const res = await horizon.submitTransaction(forwardTx);
+  logger.info(`[Treasury Forward] Sent ${amountUsdc.toFixed(7)} USDC to ${destinationAddress}. Hash: ${res.hash}`);
+  return res.hash;
 };
 
 // ============================================================================
@@ -165,8 +221,17 @@ export const FiatController = {
     initiateDeposit: async (req: Request, res: Response) => {
         try {
             const { userId, fiatAmount, fiatCurrency, paymentMethod, destinationAddress } = req.body;
-            const { url, key } = getBingtellarConfig();
+            const tokenUserId = (req as any).user?.userId || (req as any).user?.id;
+            if (tokenUserId && tokenUserId !== userId) {
+                return res.status(403).json({ error: "Forbidden: Cannot initiate a deposit for another user." });
+            }
 
+            const parsedFiatAmount = Number(fiatAmount);
+            if (!Number.isFinite(parsedFiatAmount) || parsedFiatAmount <= 0) {
+                return res.status(400).json({ error: "Deposit amount must be greater than zero." });
+            }
+
+            const { url, key } = getBingtellarConfig();
             if (!key) throw new Error("Server missing BINGTELLAR_API_KEY configuration.");
 
             const userRecord = await db.select().from(users).where(eq(users.id, userId)).limit(1);
@@ -253,9 +318,18 @@ export const FiatController = {
 
     initiateWithdrawal: async (req: Request, res: Response) => {
         try {
-            const { userId, usdcAmount, fiatCurrency, paymentMethod, recipientDetails, signedXdr, clientExchangeRate, clientRailFee, clientNetFiat } = req.body;
-            const { url, key } = getBingtellarConfig();
+            const { userId, usdcAmount: rawUsdcAmount, fiatCurrency, paymentMethod, recipientDetails, signedXdr, clientExchangeRate, clientRailFee, clientNetFiat } = req.body;
+            const tokenUserId = (req as any).user?.userId || (req as any).user?.id;
+            if (tokenUserId && tokenUserId !== userId) {
+                return res.status(403).json({ error: "Forbidden: Cannot initiate a withdrawal for another user." });
+            }
 
+            const usdcAmount = Number(rawUsdcAmount);
+            if (!Number.isFinite(usdcAmount) || usdcAmount <= 0) {
+                return res.status(400).json({ error: "Withdrawal amount must be greater than zero." });
+            }
+
+            const { url, key } = getBingtellarConfig();
             if (!key) throw new Error("Server missing BINGTELLAR_API_KEY configuration.");
 
             const currencyConfig = FIAT_CONFIG[fiatCurrency as keyof typeof FIAT_CONFIG];
@@ -265,9 +339,22 @@ export const FiatController = {
             if (userRecord.length === 0) return res.status(404).json({ error: "User not found." });
             const user = userRecord[0];
 
+            const resolvedBankCode = recipientDetails.bankCode || recipientDetails.bankName;
             const beneficiaryPayload = paymentMethod === 'mobile_money'
-                ? { type: "mobile_money", holder_name: recipientDetails.accountName, account_number: recipientDetails.phoneNumber || recipientDetails.accountNumber, bank_code: recipientDetails.bankName }
-                : { type: "bank_account", holder_name: recipientDetails.accountName, account_number: recipientDetails.accountNumber, bank_code: recipientDetails.bankName };
+                ? {
+                    type: "mobile_money",
+                    account_name: recipientDetails.accountName,
+                    account_number: recipientDetails.phoneNumber || recipientDetails.accountNumber,
+                    bank_code: resolvedBankCode,
+                    email: recipientDetails.email || user.email
+                  }
+                : {
+                    type: "bank_account",
+                    account_name: recipientDetails.accountName,
+                    account_number: recipientDetails.accountNumber,
+                    bank_code: resolvedBankCode,
+                    email: recipientDetails.email || user.email
+                  };
 
             const quoteRes = await fetch(`${url}/api/v1/b2b/offramp/quotes`, {
                 method: "POST", headers: { "Content-Type": "application/json", "x-api-key": key, "x-idempotency-key": crypto.randomUUID() },
@@ -347,7 +434,7 @@ export const FiatController = {
                 if (functionName !== 'transfer' || args.length < 3) throw new Error("Security validation failed: Expected a standard transfer invocation.");
 
                 const expectedTreasury = process.env.TREASURY_ADDRESS || process.env.PLATFORM_TREASURY || process.env.VITE_TREASURY_ADDRESS;
-                const expectedStroops = BigInt(Math.floor(usdcAmount * 10000000));
+                const expectedStroops = BigInt(Math.round(usdcAmount * 10_000_000));
                 
                 const parsedDestination = scValToNative(args[1]);
                 const parsedAmount = scValToNative(args[2]);
@@ -395,35 +482,62 @@ export const FiatController = {
             }
 
             // =========================================================
-            // 🚀 3. EXECUTE FIAT PAYOUT (With Isolated Ambiguity Guard)
+            // 🚀 3. FORWARD USDC TO BASECOR & EXECUTE FIAT PAYOUT
             // =========================================================
+            let settlementTxHash = confirmedTxHash;
+            let forwardedToBasecor = false;
+            const treasuryAddr = process.env.TREASURY_ADDRESS || process.env.PLATFORM_TREASURY || process.env.VITE_TREASURY_ADDRESS;
+
+            if (bingtellarDepositAddress && treasuryAddr && bingtellarDepositAddress !== treasuryAddr) {
+                try {
+                    settlementTxHash = await forwardTreasuryToLiquidityWallet(bingtellarDepositAddress, usdcAmount);
+                    forwardedToBasecor = true;
+                } catch (forwardErr: any) {
+                    logger.error({ err: forwardErr.message, internalReferenceId }, "[Treasury Forward] Failed to fund Basecor liquidity wallet.");
+                    const refundHash = await executeOnChainRefund(user.walletAddress!, usdcAmount, "Treasury Liquidity Forward Failed");
+                    if (refundHash) {
+                        await db.transaction(async (txDB) => {
+                            await txDB.update(users).set({ balance: sql`CAST(${users.balance} AS NUMERIC) + ${usdcAmount}` }).where(eq(users.id, userId));
+                            await txDB.update(transactions).set({ status: 'failed', trackingState: "refunded", txHash: refundHash, description: "Failed Withdrawal - Refunded" }).where(eq(transactions.id, newTransaction.tx.id));
+                        });
+                    } else {
+                        await db.update(transactions).set({ status: 'locked', trackingState: "manual_refund_required", txHash: confirmedTxHash, description: "Forward failed; manual refund required." }).where(eq(transactions.id, newTransaction.tx.id));
+                    }
+                    return res.status(502).json({ error: "Liquidity routing failed. Your USDC is being safely restored." });
+                }
+            }
+
             let executeData;
             let executeRes;
 
             try {
                 executeRes = await fetch(`${url}/api/v1/b2b/offramp/execute`, {
                     method: "POST", headers: { "Content-Type": "application/json", "x-api-key": key, "x-idempotency-key": internalReferenceId },
-                    body: JSON.stringify({ orderId: activeOrderId, txHash: confirmedTxHash, depositAddress: bingtellarDepositAddress })
+                    body: JSON.stringify({ orderId: activeOrderId, txHash: settlementTxHash, depositAddress: bingtellarDepositAddress })
                 });
                 executeData = await executeRes.json().catch(() => ({}));
                 if (!executeRes.ok) throw new Error(executeData.error || executeData.message || "Provider rejected payout.");
             } catch (fiatError: any) {
                 const errorMsg = fiatError.message || fiatError.toString();
-                
-                // 🛡️ SCHRÖDINGER'S PAYOUT GUARD
-                const isAmbiguousNetworkDrop = fiatError.name === 'FetchError' || errorMsg.includes('timeout') || errorMsg.includes('ECONNRESET') || errorMsg.includes('failed to fetch') || errorMsg.includes('502') || errorMsg.includes('504');
+
+                // If funds already moved to Basecor's wallet or the network dropped ambiguously, lock & alert ops instead of double-draining Blink Treasury
+                const isAmbiguousNetworkDrop = forwardedToBasecor || fiatError.name === 'FetchError' || errorMsg.includes('timeout') || errorMsg.includes('ECONNRESET') || errorMsg.includes('failed to fetch') || errorMsg.includes('502') || errorMsg.includes('504');
                 if (isAmbiguousNetworkDrop) {
-                    await db.update(transactions).set({ status: 'locked', trackingState: "manual_intervention_required", description: "Network timeout during fiat clearing." }).where(eq(transactions.id, newTransaction.tx.id));
-                    await NotificationService.alertAdmin('fiat_alert', '🚨 CRITICAL: SCHRÖDINGER PAYOUT', `Withdrawal ${internalReferenceId} suffered a network drop. Verify fiat status before refunding.`);
-                    return res.status(500).json({ error: "Network timeout while communicating with our banking provider. Your funds are secure, and our treasury team is manually verifying the clearing status." });
+                    await db.update(transactions).set({ status: 'locked', trackingState: "manual_intervention_required", txHash: settlementTxHash, description: `Awaiting Basecor reconciliation (${activeOrderId}): ${errorMsg}` }).where(eq(transactions.id, newTransaction.tx.id));
+                    await NotificationService.alertAdmin('fiat_alert', '🚨 CRITICAL: PAYOUT RECONCILIATION REQUIRED', `Withdrawal ${internalReferenceId} (Order: ${activeOrderId}, Tx: ${settlementTxHash}) failed /execute after funding Basecor: ${errorMsg}`);
+                    return res.status(502).json({ error: "Your funds reached our settlement partner, and our treasury team has been alerted to finalize or refund your payout." });
                 }
 
-                // ♻️ STRICT NUMERIC ROLLBACK
+                // ♻️ STRICT NUMERIC ROLLBACK (only credit Postgres balance if on-chain refund confirmed SUCCESS)
                 const refundHash = await executeOnChainRefund(user.walletAddress!, usdcAmount, "Fiat Execution Failed");
-                await db.transaction(async (txDB) => {
-                    await txDB.update(users).set({ balance: sql`CAST(${users.balance} AS NUMERIC) + ${usdcAmount}` }).where(eq(users.id, userId));
-                    await txDB.update(transactions).set({ status: 'failed', trackingState: "refunded", txHash: refundHash || "manual_refund_required", description: `Failed Withdrawal - Refunded` }).where(eq(transactions.id, newTransaction.tx.id));
-                });
+                if (refundHash) {
+                    await db.transaction(async (txDB) => {
+                        await txDB.update(users).set({ balance: sql`CAST(${users.balance} AS NUMERIC) + ${usdcAmount}` }).where(eq(users.id, userId));
+                        await txDB.update(transactions).set({ status: 'failed', trackingState: "refunded", txHash: refundHash, description: `Failed Withdrawal - Refunded` }).where(eq(transactions.id, newTransaction.tx.id));
+                    });
+                } else {
+                    await db.update(transactions).set({ status: 'locked', trackingState: "manual_refund_required", txHash: confirmedTxHash, description: "Auto-refund failed; manual refund required." }).where(eq(transactions.id, newTransaction.tx.id));
+                }
                 return res.status(400).json({ error: "The banking provider rejected the recipient details. Your USDC has been safely refunded to your balance." });
             }
 
@@ -431,7 +545,17 @@ export const FiatController = {
             // ✅ 4. COMMIT SUCCESS
             // =========================================================
             const masterLedgerId = executeData.data?.reference || executeData.reference || internalReferenceId;
-            await db.update(transactions).set({ reference: masterLedgerId, txHash: confirmedTxHash }).where(eq(transactions.id, newTransaction.tx.id));
+            await db.update(transactions).set({
+                reference: masterLedgerId,
+                txHash: settlementTxHash,
+                metadata: {
+                    recipientDetails,
+                    bingtellarOrderId: activeOrderId,
+                    basecorReference: masterLedgerId,
+                    userDepositTxHash: confirmedTxHash,
+                    grossFiatAmount: finalGrossFiat
+                } as any
+            }).where(eq(transactions.id, newTransaction.tx.id));
 
             res.status(201).json({
                 success: true, transactionId: newTransaction.tx.id, reference: masterLedgerId, blockchainTxHash: confirmedTxHash,
@@ -491,7 +615,8 @@ export const FiatController = {
             if (claimId) {
                 // Context A: Public Claim Portal (Requires Proof of Intent)
                 const activeClaim = await db.select().from(escrows).where(eq(escrows.claimId, claimId)).limit(1);
-                if (activeClaim.length === 0 || activeClaim[0].status === 'completed') {
+                const closedStatuses = ['completed', 'claim_completed', 'claim_canceled', 'cancelled', 'expired'];
+                if (activeClaim.length === 0 || closedStatuses.includes((activeClaim[0].status || '').toLowerCase())) {
                     return res.status(403).json({ error: "Unauthorized: Invalid or expired claim context." });
                 }
             } else {

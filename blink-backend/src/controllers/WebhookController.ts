@@ -70,21 +70,28 @@ export const WebhookController = {
             }
 
             // ====================================================================
-            // 🌟 OMNI-MATCH IDENTIFIER EXTRACTION
+            // OMNI-MATCH IDENTIFIER EXTRACTION
             // ====================================================================
             const { event, eventType, data } = req.body;
             const activeEvent = event || eventType;
             const normalizedEvent = String(activeEvent || '').toLowerCase().trim();
         
-            // 1. Extract raw values
+            // 1. Extract raw values (supports camelCase & snake_case Basecor payloads)
             const incomingRefRaw = req.body.reference || data?.reference;
-            const incomingOrderIdRaw = data?.orderId || req.body.orderId || data?.id || req.body.partnerId;
+            const incomingOrderIdRaw =
+                data?.orderId || req.body.orderId ||
+                data?.order_id || req.body.order_id ||
+                data?.id || req.body.partnerId;
+            const incomingTxHash =
+                req.body.txHash || data?.txHash ||
+                req.body.tx_hash || data?.tx_hash ||
+                req.body.crypto_leg?.tx_hash || data?.crypto_leg?.tx_hash;
 
             // 2. Strip "auto_" prefix
             const incomingRef = typeof incomingRefRaw === 'string' ? incomingRefRaw.replace(/^auto_/, '') : incomingRefRaw;
             const incomingOrderId = typeof incomingOrderIdRaw === 'string' ? incomingOrderIdRaw.replace(/^auto_/, '') : incomingOrderIdRaw;
 
-            logger.info(`[Webhook] 🔍 Extracted Identifiers -> Event: ${normalizedEvent} | Ref: ${incomingRef} | OrderID: ${incomingOrderId}`);
+            logger.info(`[Webhook] 🔍 Extracted Identifiers -> Event: ${normalizedEvent} | Ref: ${incomingRef} | OrderID: ${incomingOrderId} | TxHash: ${incomingTxHash || 'none'}`);
 
             if ((incomingRef && String(incomingRef).startsWith('BTO-TEST')) || (incomingOrderId && String(incomingOrderId).startsWith('BTO-TEST'))) {
                 logger.info("✅ Received simulated Bingtellar webhook.");
@@ -97,13 +104,14 @@ export const WebhookController = {
             }
 
             // ====================================================================
-            // 🌟 BULLETPROOF HYBRID LOOKUP (TRANSACTIONS & ESCROWS)
+            // BULLETPROOF HYBRID LOOKUP (TRANSACTIONS & ESCROWS)
             // ====================================================================
             let txRecord = null;
 
             const directConditions = [];
             if (incomingRef) directConditions.push(eq(transactions.reference, String(incomingRef)));
             if (incomingOrderId) directConditions.push(eq(transactions.reference, String(incomingOrderId)));
+            if (incomingTxHash) directConditions.push(eq(transactions.txHash, String(incomingTxHash)));
 
             const directMatch = directConditions.length > 0
                 ? await db.select().from(transactions).where(or(...directConditions)).limit(1)
@@ -112,7 +120,7 @@ export const WebhookController = {
             if (directMatch.length > 0) {
                 txRecord = directMatch[0];
             } else {
-                const recentTxs = await db.select().from(transactions).orderBy(desc(transactions.id)).limit(100);
+                const recentTxs = await db.select().from(transactions).orderBy(desc(transactions.createdAt)).limit(100);
                 txRecord = recentTxs.find((t) => {
                     if (incomingRef && t.reference === incomingRef) return true;
                     if (incomingOrderId && (t.reference === incomingOrderId || t.id === incomingOrderId)) return true;
@@ -120,20 +128,22 @@ export const WebhookController = {
                         const meta = typeof t.metadata === 'string' ? JSON.parse(t.metadata) : t.metadata;
                         if (meta) {
                             const storedOrderId = meta.bingtellarOrderId || meta.orderId;
+                            const storedBasecorRef = meta.basecorReference;
                             if (incomingOrderId && storedOrderId === incomingOrderId) return true;
-                            if (incomingRef && storedOrderId === incomingRef) return true;
+                            if (incomingRef && (storedOrderId === incomingRef || storedBasecorRef === incomingRef)) return true;
                         }
                     } catch (e) {}
                     return false;
                 }) || null;
             }
 
-            // 🌟 THE BATCH FIAT ESCROW FALLBACK (The Exploit Fix)
+            // THE BATCH FIAT ESCROW FALLBACK (The Exploit Fix)
             let escrowRecord = null;
             if (!txRecord) {
                 const escrowConditions = [];
                 if (incomingRef) escrowConditions.push(eq(escrows.claimId, String(incomingRef)));
                 if (incomingOrderId) escrowConditions.push(eq(escrows.claimId, String(incomingOrderId)));
+                if (incomingTxHash) escrowConditions.push(eq(escrows.claimHash, String(incomingTxHash)));
 
                 if (escrowConditions.length > 0) {
                     const escrowMatch = await db.select().from(escrows).where(or(...escrowConditions)).limit(1);
@@ -151,20 +161,33 @@ export const WebhookController = {
             // ==========================================
             if (escrowRecord) {
                 logger.info(`[Webhook] 🎯 Matched Webhook to Escrow Record: ${escrowRecord.id} (Claim: ${escrowRecord.claimId})`);
-                
+
+                if (escrowRecord.status === 'claim_completed' || escrowRecord.status === 'failed') {
+                    logger.info(`[Webhook] ⏭️ Escrow ${escrowRecord.claimId} already finalized (${escrowRecord.status}). Ignoring.`);
+                    return res.status(200).send("Escrow already finalized.");
+                }
+
                 if (normalizedEvent === 'withdrawal.successful' || normalizedEvent === 'payout_completed' || normalizedEvent === 'payout.completed' || normalizedEvent === 'payout.successful') {
-                    const newTimeline = [...(escrowRecord.timeline as any[]), {
+                    const deliveredAt = new Date();
+                    const newEvent = [{
                         state: 'fiat_delivered',
-                        timestamp: new Date().toISOString(),
+                        timestamp: deliveredAt.toISOString(),
                         metadata: { notes: "Fiat successfully delivered to recipient's bank." }
                     }];
-                    
+
                     await db.update(escrows).set({
                         status: 'claim_completed',
-                        timeline: newTimeline
+                        claimedAt: deliveredAt,
+                        timeline: sql`timeline || ${JSON.stringify(newEvent)}::jsonb`
                     }).where(eq(escrows.id, escrowRecord.id));
-                    
-                    // 🌟 Real-time batch finalizer!
+
+                    sseService.emitToUser(escrowRecord.creatorId, 'escrow_updated', {
+                        claimId: escrowRecord.claimId,
+                        status: 'claim_completed',
+                        action: 'funds_claimed'
+                    });
+
+                    // Real-time batch finalizer!
                     if (escrowRecord.batchId) {
                         const batchSiblings = await db.select({ status: escrows.status }).from(escrows).where(eq(escrows.batchId, escrowRecord.batchId));
                         const allCompleted = batchSiblings.every(s => ['claim_completed', 'claimed', 'refunded', 'claim_canceled', 'cancelled', 'failed', 'expired'].includes((s.status || '').toLowerCase()));
@@ -173,15 +196,24 @@ export const WebhookController = {
                         }
                     }
                 } else if (normalizedEvent.includes('failed') || normalizedEvent.includes('rejected')) {
-                    const refundReason = data?.reason || "Bank Network Rejection";
-                    const newTimeline = [...(escrowRecord.timeline as any[]), {
+                    const refundReason = data?.reason || data?.failureReason || "Bank Network Rejection";
+                    const failEvent = [{
                         state: 'fiat_failed',
                         timestamp: new Date().toISOString(),
                         metadata: { notes: `Fiat payout failed: ${refundReason}` }
                     }];
-                    await db.update(escrows).set({ status: 'failed', timeline: newTimeline }).where(eq(escrows.id, escrowRecord.id));
+                    await db.update(escrows).set({
+                        status: 'failed',
+                        timeline: sql`timeline || ${JSON.stringify(failEvent)}::jsonb`
+                    }).where(eq(escrows.id, escrowRecord.id));
+
+                    sseService.emitToUser(escrowRecord.creatorId, 'escrow_updated', {
+                        claimId: escrowRecord.claimId,
+                        status: 'failed',
+                        action: 'payout_failed'
+                    });
                 }
-                
+
                 return res.status(200).send("Webhook successfully processed for Escrow.");
             }
 
@@ -217,14 +249,17 @@ export const WebhookController = {
                 normalizedEvent === 'ledger.outbound'
             ) {
                 logger.info(`[Webhook] ✅ Executing SUCCESS database update for ${tx.reference}...`);
-            
-                const fiatLeg = req.body.fiat_leg || data?.fiat_leg || {};
+
+                const meta: any = typeof tx.metadata === 'string' ? JSON.parse(tx.metadata) : (tx.metadata || {});
+                const fiatLeg = req.body.fiat_leg || data?.fiat_leg || data?.fiat || {};
                 const rates = req.body.rates || data?.rates || {};
-            
-                const executionRate = rates.execution_exchange_rate || tx.exchangeRate;
-                const netFiatAmount = fiatLeg.amount || req.body.fiatAmount || data?.fiatAmount || data?.amount || data?.fiat_paid || tx.fiatAmount;
-                const railFee = fiatLeg.rail_fee ?? 50.00;
-                const grossFiatAmount = fiatLeg.gross_amount || (Number(tx.amount) * Number(executionRate));
+
+                const executionRate = rates.execution_exchange_rate || data?.exchangeRate || tx.exchangeRate;
+                const netFiatAmount = fiatLeg.amount || req.body.fiatAmount || data?.fiatAmount || data?.fiat_paid || tx.fiatAmount;
+                const railFee = fiatLeg.rail_fee ?? (tx.railFee ? Number(tx.railFee) : 50.00);
+                const principalUsdc = Number(meta.exactUsdcOutput || tx.amount);
+                const grossFiatAmount = fiatLeg.gross_amount || (principalUsdc * Number(executionRate));
+                const deliveredAt = new Date();
 
                 await db.update(transactions).set({
                     status: 'completed',
@@ -233,13 +268,34 @@ export const WebhookController = {
                     railFee: String(railFee),
                     exchangeRate: String(executionRate),
                     metadata: {
-                        ...((tx.metadata as object) || {}),
+                        ...meta,
                         grossFiatAmount: String(grossFiatAmount),
                         railFee: String(railFee),
                         deliveryProvider: fiatLeg.delivery_provider || data?.providerReference || 'PALMPAY_API'
                     }
                 }).where(eq(transactions.id, tx.id));
-            
+
+                // Finalize linked solo fiat escrow now that Basecor confirmed bank delivery
+                if (tx.type === 'payment' && tx.reference) {
+                    const deliveredEvent = [{
+                        state: 'fiat_delivered',
+                        timestamp: deliveredAt.toISOString(),
+                        metadata: { notes: `Fiat (${tx.fiatCurrency || ''} ${netFiatAmount}) delivered to recipient bank.` }
+                    }];
+
+                    await db.update(escrows).set({
+                        status: 'claim_completed',
+                        claimedAt: deliveredAt,
+                        timeline: sql`timeline || ${JSON.stringify(deliveredEvent)}::jsonb`
+                    }).where(eq(escrows.claimId, tx.reference));
+
+                    sseService.emitToUser(tx.userId, 'escrow_updated', {
+                        claimId: tx.reference,
+                        status: 'claim_completed',
+                        action: 'funds_claimed'
+                    });
+                }
+
                 logger.info(`[Webhook] 📡 Emitting SSE TRANSACTION_SETTLED to User: ${tx.userId}`);
                 sseService.emitToUser(tx.userId, 'TRANSACTION_SETTLED', {
                     id: tx.id,
@@ -254,11 +310,10 @@ export const WebhookController = {
 
                 await NotificationService.alertAdmin(
                     'fiat_alert',
-                    'Withdrawal Delivered',
-                    `Withdrawal of $${Number(tx.amount).toFixed(2)} (Net: ${tx.fiatCurrency} ${netFiatAmount}, Rail Fee: ${railFee}) for ${user?.email || tx.userId} was successfully delivered to bank.`
+                    tx.type === 'payment' ? 'Escrow Fiat Payout Delivered' : 'Withdrawal Delivered',
+                    `${tx.type === 'payment' ? 'Escrow payout' : 'Withdrawal'} of $${principalUsdc.toFixed(2)} (Net: ${tx.fiatCurrency} ${netFiatAmount}, Rail Fee: ${railFee}) for ${user?.email || tx.userId} was successfully delivered to bank.`
                 );
 
-                const meta = typeof tx.metadata === 'string' ? JSON.parse(tx.metadata) : (tx.metadata || {});
                 const guestRecipientEmail = meta.recipientDetails?.email;
 
                 if (guestRecipientEmail) {
@@ -298,30 +353,78 @@ export const WebhookController = {
                 normalizedEvent === 'payout.rejected'
             ) {
                 logger.warn(`[Webhook] ❌ Executing FAILURE database update for ${tx.reference}...`);
-            
-                const refundReason = data?.reason || "Bank Network Rejection (Async)";
-                const refundHash = user?.walletAddress
-                    ? await executeOnChainRefund(user.walletAddress, Number(tx.amount), refundReason)
-                    : null;
 
-                await db.update(transactions).set({
-                    status: 'failed',
-                    trackingState: 'refunded',
-                    note: JSON.stringify({ originalTx: tx.txHash, refundTx: refundHash, reason: refundReason })
-                }).where(eq(transactions.id, tx.id));
+                const meta: any = typeof tx.metadata === 'string' ? JSON.parse(tx.metadata) : (tx.metadata || {});
+                const refundReason = data?.reason || data?.failureReason || "Bank Network Rejection (Async)";
+                const isEscrowPayout = tx.type === 'payment';
 
-                sseService.emitToUser(tx.userId, 'TRANSACTION_SETTLED', {
-                    id: tx.id,
-                    reference: tx.reference,
-                    status: 'failed',
-                    trackingState: 'refunded'
-                });
+                if (isEscrowPayout) {
+                    const failEvent = [{
+                        state: 'fiat_failed',
+                        timestamp: new Date().toISOString(),
+                        metadata: { notes: `Bank payout failed (${refundReason}). Order: ${meta.bingtellarOrderId || incomingOrderId || 'unknown'}` }
+                    }];
 
-                await NotificationService.alertAdmin(
-                    'fiat_alert',
-                    'Withdrawal Failed & Refunded',
-                    `Withdrawal for ${user?.email || tx.userId} ($${Number(tx.amount).toFixed(2)}) failed at bank. User auto-refunded.`
-                );
+                    if (tx.reference) {
+                        await db.update(escrows).set({
+                            status: 'failed',
+                            timeline: sql`timeline || ${JSON.stringify(failEvent)}::jsonb`
+                        }).where(eq(escrows.claimId, tx.reference));
+
+                        sseService.emitToUser(tx.userId, 'escrow_updated', {
+                            claimId: tx.reference,
+                            status: 'failed',
+                            action: 'payout_failed'
+                        });
+                    }
+
+                    await db.update(transactions).set({
+                        status: 'failed',
+                        trackingState: 'fiat_failed',
+                        note: JSON.stringify({
+                            originalTx: tx.txHash,
+                            bingtellarOrderId: meta.bingtellarOrderId || incomingOrderId,
+                            principalUsdc: meta.exactUsdcOutput || tx.amount,
+                            reason: refundReason
+                        })
+                    }).where(eq(transactions.id, tx.id));
+
+                    sseService.emitToUser(tx.userId, 'TRANSACTION_SETTLED', {
+                        id: tx.id,
+                        reference: tx.reference,
+                        status: 'failed',
+                        trackingState: 'fiat_failed'
+                    });
+
+                    await NotificationService.alertAdmin(
+                        'fiat_alert',
+                        'Escrow Fiat Payout Failed — Action Required',
+                        `Escrow ${tx.reference} ($${Number(meta.exactUsdcOutput || tx.amount).toFixed(2)} USDC, Basecor Order: ${meta.bingtellarOrderId || incomingOrderId}) failed at bank: ${refundReason}. Reconcile with Basecor liquidity wallet.`
+                    );
+                } else {
+                    const refundHash = user?.walletAddress
+                        ? await executeOnChainRefund(user.walletAddress, Number(tx.amount), refundReason)
+                        : null;
+
+                    await db.update(transactions).set({
+                        status: 'failed',
+                        trackingState: 'refunded',
+                        note: JSON.stringify({ originalTx: tx.txHash, refundTx: refundHash, reason: refundReason })
+                    }).where(eq(transactions.id, tx.id));
+
+                    sseService.emitToUser(tx.userId, 'TRANSACTION_SETTLED', {
+                        id: tx.id,
+                        reference: tx.reference,
+                        status: 'failed',
+                        trackingState: 'refunded'
+                    });
+
+                    await NotificationService.alertAdmin(
+                        'fiat_alert',
+                        'Withdrawal Failed & Refunded',
+                        `Withdrawal for ${user?.email || tx.userId} ($${Number(tx.amount).toFixed(2)}) failed at bank. User auto-refunded.`
+                    );
+                }
 
             } else if (
                 normalizedEvent === 'deposit.successful' ||
