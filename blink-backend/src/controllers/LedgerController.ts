@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { rpc, Contract, Address, Account, scValToNative, TransactionBuilder, Keypair, xdr } from '@stellar/stellar-sdk';
+import { rpc, Contract, Address, Account, scValToNative, nativeToScVal, TransactionBuilder, Keypair, xdr } from '@stellar/stellar-sdk';
 import { db } from '../db';
 import { escrows } from '../schema';
 import { eq } from 'drizzle-orm';
@@ -7,6 +7,28 @@ import { logger } from '../logger';
 import { NETWORK_PASSPHRASE, USDC_CONTRACT_ID, createSorobanServer } from '../config/stellar';
 
 const server = createSorobanServer();
+
+const decodeSorobanEnum = (val: any, fallback = ''): string => {
+  if (Array.isArray(val) && val.length > 0) return String(val[0]);
+  if (val && typeof val === 'object') return Object.keys(val)[0] || fallback;
+  return val ? String(val) : fallback;
+};
+
+const simulateRead = async (simAccount: Account, contractId: string, fn: string, ...args: xdr.ScVal[]) => {
+  const tx = new TransactionBuilder(simAccount, {
+    fee: "100",
+    networkPassphrase: NETWORK_PASSPHRASE
+  })
+    .addOperation(new Contract(contractId).call(fn, ...args))
+    .setTimeout(30)
+    .build();
+
+  const simResult = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationSuccess(simResult) && simResult.result?.retval) {
+    return scValToNative(simResult.result.retval);
+  }
+  return null;
+};
 
 export const LedgerController = {
   getOnChainTruth: async (req: Request, res: Response) => {
@@ -30,6 +52,7 @@ export const LedgerController = {
           data: {
             principal: 0,
             liveBalance: 0,
+            totalYield: 0,
             recipientYieldShare: 0,
             status: currentStatus
           }
@@ -41,8 +64,7 @@ export const LedgerController = {
       }
 
       let stateData: any = {};
-      let totalBalance = 0;
-      let remainingPrincipal = 0;
+      let remainingPrincipal = Number(escrow.principal) > 0 ? Number(escrow.principal) : Number(escrow.amountLocked || 0);
 
       try {
         const instanceKey = xdr.ScVal.scvLedgerKeyContractInstance();
@@ -64,8 +86,6 @@ export const LedgerController = {
             if (stateEntry) {
               stateData = scValToNative(stateEntry.val());
               remainingPrincipal = (Number(stateData.principal || 0) - Number(stateData.amount_claimed || 0)) / 10_000_000;
-            } else {
-              logger.debug(`[Ledger Verifier] STATE key not found inside the Vault's instance map.`);
             }
           }
         }
@@ -73,43 +93,56 @@ export const LedgerController = {
         logger.debug(`[Ledger Verifier] Vault Instance not found on-chain for ${contractId}. May be uninitialized.`);
       }
 
+      let liquidUsdcStroops = 0n;
+      let vaultUsdcStroops = 0n;
+
       try {
         const secret = process.env.SPONSOR_SECRET_KEY || process.env.TREASURY_SECRET || process.env.PLATFORM_FUNDING_SECRET;
         const simPublicKey = secret
           ? Keypair.fromSecret(secret).publicKey()
           : "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
         const simAccount = new Account(simPublicKey, "0");
-        const usdc = new Contract(USDC_CONTRACT_ID);
+        const escrowScAddress = Address.fromString(contractId).toScVal();
 
-        const tx = new TransactionBuilder(simAccount, {
-          fee: "100",
-          networkPassphrase: NETWORK_PASSPHRASE
-        })
-          .addOperation(usdc.call("balance", Address.fromString(contractId).toScVal()))
-          .setTimeout(30)
-          .build();
+        const rawLiquid = await simulateRead(simAccount, USDC_CONTRACT_ID, "balance", escrowScAddress);
+        if (rawLiquid !== null && rawLiquid !== undefined) {
+          liquidUsdcStroops = BigInt(rawLiquid.toString());
+        }
 
-        const simResult = await server.simulateTransaction(tx);
-        if (rpc.Api.isSimulationSuccess(simResult) && simResult.result) {
-          const rawBalance = Number(scValToNative(simResult.result.retval));
-          totalBalance = rawBalance / 10_000_000;
+        const defindexId = stateData.defindex_address || escrow.defindexAddress || process.env.DEFINDEX_VAULT_ADDRESS;
+        const shareTokenId = stateData.share_token_address || defindexId;
+
+        if (defindexId && shareTokenId) {
+          const rawShares = await simulateRead(simAccount, shareTokenId, "balance", escrowScAddress);
+          const shareStroops = rawShares !== null && rawShares !== undefined ? BigInt(rawShares.toString()) : 0n;
+
+          if (shareStroops > 0n) {
+            const perShares = await simulateRead(
+              simAccount,
+              defindexId,
+              "get_asset_amounts_per_shares",
+              nativeToScVal(shareStroops, { type: "i128" })
+            );
+            if (Array.isArray(perShares) && perShares.length > 0) {
+              vaultUsdcStroops = BigInt(perShares[0].toString());
+            }
+          }
         }
       } catch {
-        logger.debug(`[Ledger Verifier] USDC Balance check failed for ${contractId}.`);
+        logger.debug(`[Ledger Verifier] On-chain balance/vault read failed for ${contractId}.`);
       }
+
+      const totalBalance = Number(liquidUsdcStroops + vaultUsdcStroops) / 10_000_000;
+      const totalYield = remainingPrincipal > 0 ? Math.max(0, totalBalance - remainingPrincipal) : 0;
 
       let platformShare = 0;
       let recipientYield = 0;
+      const policy = decodeSorobanEnum(stateData.yield_policy, "Sender");
 
-      if (totalBalance > remainingPrincipal && remainingPrincipal > 0) {
-        const totalYield = totalBalance - remainingPrincipal;
+      if (totalYield > 0) {
         const platformFeeBps = Number(stateData.platform_fee_bps || 500);
-
         platformShare = (totalYield * platformFeeBps) / 10_000;
         const netYield = totalYield - platformShare;
-
-        const policyVal = stateData.yield_policy;
-        const policy = typeof policyVal === "object" ? Object.keys(policyVal)[0] : policyVal?.toString();
 
         if (policy === "Split") {
           recipientYield = netYield / 2;
@@ -118,15 +151,16 @@ export const LedgerController = {
         }
       }
 
-      const statusVal = stateData.status;
-      const parsedStatus = typeof statusVal === "object" ? Object.keys(statusVal)[0] : (statusVal?.toString() || currentStatus);
+      const parsedStatus = decodeSorobanEnum(stateData.status, currentStatus);
 
       res.status(200).json({
         success: true,
         data: {
           principal: remainingPrincipal,
-          liveBalance: totalBalance,
-          recipientYieldShare: recipientYield,
+          liveBalance: Number(totalBalance.toFixed(7)),
+          totalYield: Number(totalYield.toFixed(7)),
+          recipientYieldShare: Number(recipientYield.toFixed(7)),
+          yieldPolicy: policy,
           status: parsedStatus
         }
       });

@@ -1,10 +1,10 @@
 // src/workers/yieldMonitor.ts
 import cron from "node-cron";
-import { rpc, Contract, Keypair, TransactionBuilder, scValToNative, Account } from "@stellar/stellar-sdk";
+import { rpc, Contract, Address, Keypair, TransactionBuilder, scValToNative, nativeToScVal, Account, xdr } from "@stellar/stellar-sdk";
 import { eq, and, isNotNull, inArray } from "drizzle-orm";
 import { db } from "../db";
 import { escrows } from "../schema";
-import { NETWORK_PASSPHRASE, createSorobanServer } from "../config/stellar";
+import { NETWORK_PASSPHRASE, USDC_CONTRACT_ID, createSorobanServer } from "../config/stellar";
 
 const PLATFORM_FUNDING_SECRET = process.env.PLATFORM_FUNDING_SECRET;
 const server = createSorobanServer();
@@ -54,47 +54,94 @@ async function checkVaultYields() {
         if (!vault.contractId || vault.contractId.includes("MOCK")) return;
 
         try {
-          const vaultContract = new Contract(vault.contractId);
+          const simRead = async (targetContractId: string, fn: string, ...args: xdr.ScVal[]) => {
+            const tx = new TransactionBuilder(account, { fee: "100", networkPassphrase: NETWORK_PASSPHRASE })
+              .addOperation(new Contract(targetContractId).call(fn, ...args))
+              .setTimeout(30)
+              .build();
+            const sim = await server.simulateTransaction(tx);
+            if (rpc.Api.isSimulationError(sim)) {
+              throw new Error(sim.error || `Simulation failed for ${fn}`);
+            }
+            return sim.result?.retval ? scValToNative(sim.result.retval) : null;
+          };
 
-          const tx = new TransactionBuilder(account, { fee: "100", networkPassphrase: NETWORK_PASSPHRASE })
-            .addOperation(vaultContract.call("get_claimable_amount"))
-            .setTimeout(30)
-            .build();
-
-          const simulation = await server.simulateTransaction(tx);
-
-          if (rpc.Api.isSimulationError(simulation)) {
-            console.error(`❌ RPC Read Failed for vault ${vault.id}:`, simulation.events);
-            return;
+          // 1. Read on-chain escrow STATE for authoritative principal & DeFindex addresses
+          let stateData: any = {};
+          try {
+            const entry = await server.getContractData(vault.contractId, xdr.ScVal.scvLedgerKeyContractInstance());
+            if (entry) {
+              const storageMap = entry.val.contractData().val().instance().storage();
+              if (Array.isArray(storageMap)) {
+                const stateEntry = storageMap.find((item: any) => {
+                  try { return scValToNative(item.key()) === "STATE"; } catch { return false; }
+                });
+                if (stateEntry) stateData = scValToNative(stateEntry.val());
+              }
+            }
+          } catch {
+            // Fall back to DB metadata if instance read temporarily fails
           }
 
-          const rawResult = simulation.result?.retval;
-          if (!rawResult) return;
+          const escrowScAddress = Address.fromString(vault.contractId).toScVal();
 
-          const currentTotalStroops = BigInt(scValToNative(rawResult).toString());
-          const currentTotalUsdc = Number(currentTotalStroops) / 10_000_000;
+          // 2. Sum liquid USDC reserve + live DeFindex share valuation
+          const rawLiquid = await simRead(USDC_CONTRACT_ID, "balance", escrowScAddress);
+          const liquidUsdcStroops = rawLiquid !== null && rawLiquid !== undefined ? BigInt(String(rawLiquid)) : 0n;
 
-          const principalUsdc = Number(vault.principal || vault.amountLocked || "0");
-          const currentYield = Math.max(0, currentTotalUsdc - principalUsdc);
+          let vaultUsdcStroops = 0n;
+          const defindexId = stateData.defindex_address || vault.defindexAddress || process.env.DEFINDEX_VAULT_ADDRESS;
+          const shareTokenId = stateData.share_token_address || defindexId;
+
+          if (defindexId && shareTokenId) {
+            const rawShares = await simRead(shareTokenId, "balance", escrowScAddress);
+            const shareStroops = rawShares !== null && rawShares !== undefined ? BigInt(String(rawShares)) : 0n;
+            if (shareStroops > 0n) {
+              const perShares = await simRead(
+                defindexId,
+                "get_asset_amounts_per_shares",
+                nativeToScVal(shareStroops, { type: "i128" })
+              );
+              if (Array.isArray(perShares) && perShares.length > 0) {
+                vaultUsdcStroops = BigInt(String(perShares[0]));
+              }
+            }
+          }
+
+          const currentTotalUsdc = Number(liquidUsdcStroops + vaultUsdcStroops) / 10_000_000;
+          const onChainPrincipal = stateData.principal
+            ? Number(BigInt(String(stateData.principal)) - BigInt(String(stateData.amount_claimed ?? 0))) / 10_000_000
+            : 0;
+          const dbPrincipal = Number(vault.principal) > 0 ? Number(vault.principal) : Number(vault.amountLocked || "0");
+          const principalUsdc = onChainPrincipal > 0 ? onChainPrincipal : dbPrincipal;
+
+          if (principalUsdc <= 0) return;
+
+          const currentYield = Math.max(0, Number((currentTotalUsdc - principalUsdc).toFixed(7)));
           const previouslyRecordedYield = Number(vault.estimatedYield || "0");
 
-          if (currentYield - previouslyRecordedYield > 0.0001) {
-            console.log(`📈 Yield detected on ${vault.contractId}: +${currentYield} USDC`);
+          if (currentYield - previouslyRecordedYield >= 0.0000001) {
+            console.log(`📈 Yield detected on ${vault.contractId}: +${currentYield.toFixed(7)} USDC`);
 
             await db.update(escrows)
-              .set({ estimatedYield: currentYield.toString() })
+              .set({ estimatedYield: currentYield.toFixed(7) })
               .where(eq(escrows.id, vault.id));
 
-            alertsToSend.push(
-              `📈 *Blink Yield Update!*\n\n` +
-              `Vault ID: \`${vault.id.substring(0, 8)}...\`\n` +
-              `Contract: \`${vault.contractId}\`\n` +
-              `Principal: *${principalUsdc} USDC*\n` +
-              `Yield Earned: *+${currentYield.toFixed(4)} USDC* 🚀`
-            );
+            // Alert Telegram on each $0.01 milestone (or first 0.0001+ accrual) without spamming every cron tick
+            const crossedCent = Math.floor(currentYield * 100) > Math.floor(previouslyRecordedYield * 100);
+            const firstMeaningfulTick = previouslyRecordedYield < 0.0001 && currentYield >= 0.0001;
+            if (crossedCent || firstMeaningfulTick) {
+              alertsToSend.push(
+                `📈 *Blink Yield Update!*\n\n` +
+                `Vault ID: \`${vault.id.substring(0, 8)}...\`\n` +
+                `Contract: \`${vault.contractId}\`\n` +
+                `Principal: *${principalUsdc} USDC*\n` +
+                `Yield Earned: *+${currentYield.toFixed(6)} USDC* 🚀`
+              );
+            }
           }
-        } catch (vaultError) {
-          console.error(`🚨 Failed to process yield for vault ${vault.contractId}:`, vaultError);
+        } catch (vaultError: any) {
+          console.error(`❌ RPC Read Failed for vault ${vault.id}:`, vaultError?.message || vaultError);
         }
       }));
 
