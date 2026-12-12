@@ -125,9 +125,15 @@ const requireAdmin = (req: express.Request, res: express.Response, next: express
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: IS_MAINNET ? 300 : 5000,
-  skip: (req) =>
-    req.path === '/admin/treasury/onchain-truth' ||
-    req.path.startsWith('/webhook/'),
+  skip: (req) => {
+    const cleanPath = req.originalUrl.split('?')[0];
+    return (
+      req.path === '/admin/treasury/onchain-truth' ||
+      cleanPath === '/api/admin/treasury/onchain-truth' ||
+      req.path.startsWith('/webhook/') ||
+      cleanPath.startsWith('/api/webhook/')
+    );
+  },
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => extractTrueIp(req),
