@@ -51,9 +51,15 @@ export const LedgerController = {
           success: true,
           data: {
             principal: 0,
+            liquidReserve: 0,
+            defindexValue: 0,
+            vaultShares: 0,
             liveBalance: 0,
             totalYield: 0,
+            yieldStroops: "0",
             recipientYieldShare: 0,
+            defindexVaultAddress: escrow.defindexAddress || null,
+            verifiedAt: new Date().toISOString(),
             status: currentStatus
           }
         });
@@ -64,7 +70,8 @@ export const LedgerController = {
       }
 
       let stateData: any = {};
-      let remainingPrincipal = Number(escrow.principal) > 0 ? Number(escrow.principal) : Number(escrow.amountLocked || 0);
+      const fallbackPrincipal = Number(escrow.principal) > 0 ? Number(escrow.principal) : Number(escrow.amountLocked || 0);
+      let remainingPrincipalStroops = BigInt(Math.round(fallbackPrincipal * 10_000_000));
 
       try {
         const instanceKey = xdr.ScVal.scvLedgerKeyContractInstance();
@@ -85,7 +92,13 @@ export const LedgerController = {
 
             if (stateEntry) {
               stateData = scValToNative(stateEntry.val());
-              remainingPrincipal = (Number(stateData.principal || 0) - Number(stateData.amount_claimed || 0)) / 10_000_000;
+              const onChainPrincipal = BigInt(String(stateData.principal ?? 0));
+              const onChainClaimed = BigInt(String(stateData.amount_claimed ?? 0));
+              if (onChainPrincipal > 0n) {
+                remainingPrincipalStroops = onChainPrincipal > onChainClaimed
+                  ? onChainPrincipal - onChainClaimed
+                  : 0n;
+              }
             }
           }
         }
@@ -95,6 +108,9 @@ export const LedgerController = {
 
       let liquidUsdcStroops = 0n;
       let vaultUsdcStroops = 0n;
+      let vaultShareStroops = 0n;
+      const defindexId: string | null =
+        stateData.defindex_address || escrow.defindexAddress || process.env.DEFINDEX_VAULT_ADDRESS || null;
 
       try {
         const secret = process.env.SPONSOR_SECRET_KEY || process.env.TREASURY_SECRET || process.env.PLATFORM_FUNDING_SECRET;
@@ -106,25 +122,24 @@ export const LedgerController = {
 
         const rawLiquid = await simulateRead(simAccount, USDC_CONTRACT_ID, "balance", escrowScAddress);
         if (rawLiquid !== null && rawLiquid !== undefined) {
-          liquidUsdcStroops = BigInt(rawLiquid.toString());
+          liquidUsdcStroops = BigInt(String(rawLiquid));
         }
 
-        const defindexId = stateData.defindex_address || escrow.defindexAddress || process.env.DEFINDEX_VAULT_ADDRESS;
         const shareTokenId = stateData.share_token_address || defindexId;
 
         if (defindexId && shareTokenId) {
           const rawShares = await simulateRead(simAccount, shareTokenId, "balance", escrowScAddress);
-          const shareStroops = rawShares !== null && rawShares !== undefined ? BigInt(rawShares.toString()) : 0n;
+          vaultShareStroops = rawShares !== null && rawShares !== undefined ? BigInt(String(rawShares)) : 0n;
 
-          if (shareStroops > 0n) {
+          if (vaultShareStroops > 0n) {
             const perShares = await simulateRead(
               simAccount,
               defindexId,
               "get_asset_amounts_per_shares",
-              nativeToScVal(shareStroops, { type: "i128" })
+              nativeToScVal(vaultShareStroops, { type: "i128" })
             );
             if (Array.isArray(perShares) && perShares.length > 0) {
-              vaultUsdcStroops = BigInt(perShares[0].toString());
+              vaultUsdcStroops = BigInt(String(perShares[0]));
             }
           }
         }
@@ -132,8 +147,18 @@ export const LedgerController = {
         logger.debug(`[Ledger Verifier] On-chain balance/vault read failed for ${contractId}.`);
       }
 
-      const totalBalance = Number(liquidUsdcStroops + vaultUsdcStroops) / 10_000_000;
-      const totalYield = remainingPrincipal > 0 ? Math.max(0, totalBalance - remainingPrincipal) : 0;
+      const totalStroops = liquidUsdcStroops + vaultUsdcStroops;
+      const yieldStroops =
+        remainingPrincipalStroops > 0n && totalStroops > remainingPrincipalStroops
+          ? totalStroops - remainingPrincipalStroops
+          : 0n;
+
+      const remainingPrincipal = Number(remainingPrincipalStroops) / 10_000_000;
+      const liquidReserve = Number(liquidUsdcStroops) / 10_000_000;
+      const defindexValue = Number(vaultUsdcStroops) / 10_000_000;
+      const vaultShares = Number(vaultShareStroops) / 10_000_000;
+      const totalBalance = Number(totalStroops) / 10_000_000;
+      const totalYield = Number(yieldStroops) / 10_000_000;
 
       let platformShare = 0;
       let recipientYield = 0;
@@ -156,11 +181,17 @@ export const LedgerController = {
       res.status(200).json({
         success: true,
         data: {
-          principal: remainingPrincipal,
+          principal: Number(remainingPrincipal.toFixed(7)),
+          liquidReserve: Number(liquidReserve.toFixed(7)),
+          defindexValue: Number(defindexValue.toFixed(7)),
+          vaultShares: Number(vaultShares.toFixed(7)),
           liveBalance: Number(totalBalance.toFixed(7)),
           totalYield: Number(totalYield.toFixed(7)),
+          yieldStroops: yieldStroops.toString(),
           recipientYieldShare: Number(recipientYield.toFixed(7)),
           yieldPolicy: policy,
+          defindexVaultAddress: defindexId,
+          verifiedAt: new Date().toISOString(),
           status: parsedStatus
         }
       });

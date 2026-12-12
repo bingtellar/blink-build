@@ -6,6 +6,7 @@ import {
 import { ModalProps, parseTransactionData, generateReceiptPDF } from "./TransactionUtils";
 import { useStore } from "../../../store/useStore";
 import { PLATFORM_FEES } from "../../../utils/constants";
+import { formatYieldUsdc, formatUsdcExact } from "../../../utils/formatYield";
 
 import { api } from "../../../lib/api";
 
@@ -75,6 +76,17 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
   // YIELD ORACLE STATE
   const [liveYield, setLiveYield] = useState<number | null>(null);
   const [isYieldFetching, setIsYieldFetching] = useState(false);
+  const [onChainTruth, setOnChainTruth] = useState<{
+    principal: number;
+    liquidReserve: number;
+    defindexValue: number;
+    vaultShares: number;
+    liveBalance: number;
+    totalYield: number;
+    yieldStroops: string;
+    defindexVaultAddress?: string | null;
+    verifiedAt?: string;
+  } | null>(null);
 
   // DYNAMIC EXPLORER ROUTING: Automatically swaps between Testnet and Mainnet
   const explorerNetwork = IS_MAINNET ? 'public' : 'testnet';
@@ -362,32 +374,36 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
     const isTerminal = ['completed', 'successful', 'failed', 'cancelled', 'claim_canceled', 'rejected', 'expired'].includes(selectedClaim.status?.toLowerCase() || '');
     
     // Only fetch live yield if the escrow is active on the blockchain
-    if (isTerminal || !selectedClaim.contractId || !selectedClaim.contractId.startsWith('C')) {
-       setLiveYield(null);
-       return;
-    }
-
-    let isMounted = true;
-    const fetchLiveYield = async () => {
-      setIsYieldFetching(true);
-      try {
-        const res = await fetch(`${API_BASE}/escrows/${selectedClaim.reference}/onchain-truth`);
-        if (res.ok && isMounted) {
-           const json = await res.json();
-           if (json.success && json.data) {
-              const totalBalance = json.data.liveBalance || 0;
-              const principal = json.data.principal || 0;
-              // Prevent negative numbers on fresh vaults
-              const generatedYield = Math.max(0, totalBalance - principal);
-              setLiveYield(generatedYield);
-           }
-        }
-      } catch (err) {
-        console.warn("Failed to fetch live yield", err);
-      } finally {
-        if (isMounted) setIsYieldFetching(false);
+      if (isTerminal || !selectedClaim.contractId || !selectedClaim.contractId.startsWith('C')) {
+         setLiveYield(null);
+         setOnChainTruth(null);
+         return;
       }
-    };
+
+      let isMounted = true;
+      const fetchLiveYield = async () => {
+        setIsYieldFetching(true);
+        try {
+          const res = await fetch(`${API_BASE}/escrows/${selectedClaim.reference}/onchain-truth`);
+          if (res.ok && isMounted) {
+             const json = await res.json();
+             if (json.success && json.data) {
+                const totalBalance = Number(json.data.liveBalance || 0);
+                const principal = Number(json.data.principal || 0);
+                const generatedYield =
+                  json.data.totalYield !== undefined
+                    ? Math.max(0, Number(json.data.totalYield))
+                    : Math.max(0, totalBalance - principal);
+                setLiveYield(generatedYield);
+                setOnChainTruth(json.data);
+             }
+          }
+        } catch (err) {
+          console.warn("Failed to fetch live yield", err);
+        } finally {
+          if (isMounted) setIsYieldFetching(false);
+        }
+      };
 
     fetchLiveYield();
     
@@ -1063,29 +1079,83 @@ export const PaymentTransactionModal = ({ isOpen, onClose, transaction }: ModalP
                     <span className="font-bold text-[#1A1A1A]">{(selectedClaim.amount + selectedClaim.feeAmount).toLocaleString("en-US", { minimumFractionDigits: 2 })} USDC</span>
                   </div>
 
-                  {/* 🌟 NEW PLACEMENT: Live Yield Earned */}
-                  {(() => {
-                    const isTerminal = ['completed', 'successful', 'failed', 'cancelled', 'claim_canceled', 'rejected', 'expired'].includes(selectedClaim.status?.toLowerCase() || '');
-                    const settledYield = selectedClaim.yieldEarned || 0;
-                    
-                    if (isTerminal && settledYield <= 0) return null;
-                    if (!isTerminal && (!selectedClaim.contractId || !selectedClaim.contractId.startsWith('C'))) return null;
+                  {/* 🌟 Live On-Chain Yield & DeFindex Proof */}
+                    {(() => {
+                      const isTerminal = ['completed', 'successful', 'failed', 'cancelled', 'claim_canceled', 'rejected', 'expired'].includes(selectedClaim.status?.toLowerCase() || '');
+                      const settledYield = selectedClaim.yieldEarned || 0;
 
-                    return (
-                      <div className="flex justify-between items-center text-[13px] pb-2 mb-1 border-b border-[#EAEAEA]">
-                        <span className="text-[#3BA66A] font-semibold flex items-center gap-1.5">
-                          Yield Earned
-                          {isYieldFetching && <Loader2 size={12} className="animate-spin text-[#3BA66A]" />}
-                        </span>
-                        <span className="font-bold text-[#3BA66A]">
-                          +{isTerminal 
-                            ? settledYield.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })
-                            : (liveYield !== null ? liveYield.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : "0.00")
-                          } USDC
-                        </span>
-                      </div>
-                    );
-                  })()}
+                      if (isTerminal && settledYield <= 0) return null;
+                      if (!isTerminal && (!selectedClaim.contractId || !selectedClaim.contractId.startsWith('C'))) return null;
+
+                      const displayYield = isTerminal ? settledYield : (liveYield ?? 0);
+                      const stroopsNum = !isTerminal && onChainTruth?.yieldStroops ? Number(onChainTruth.yieldStroops) : 0;
+
+                      return (
+                        <div className="pb-2.5 mb-2 border-b border-[#EAEAEA] space-y-2">
+                          <div className="flex justify-between items-center text-[13px]">
+                            <span className="text-[#3BA66A] font-semibold flex items-center gap-1.5">
+                              {!isTerminal && (
+                                <span className="w-2 h-2 rounded-full bg-[#3BA66A] animate-pulse" />
+                              )}
+                              Yield Earned
+                              {isYieldFetching && <Loader2 size={12} className="animate-spin text-[#3BA66A]" />}
+                            </span>
+                            <div className="text-right">
+                              <span className="font-bold text-[#3BA66A] tabular-nums">
+                                +{formatYieldUsdc(displayYield)} USDC
+                              </span>
+                              {stroopsNum > 0 && (
+                                <span className="ml-1.5 text-[11px] font-medium text-[#2E8555] bg-[#EAF7EF] px-1.5 py-0.5 rounded-md tabular-nums">
+                                  {stroopsNum.toLocaleString("en-US")} stroops
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {!isTerminal && onChainTruth && (
+                            <div className="rounded-xl bg-[#F7FBF8] border border-[#DCF2E4] p-2.5 text-[11.5px] space-y-1">
+                              <div className="flex justify-between items-center text-[#52606D]">
+                                <span>Principal Locked</span>
+                                <span className="font-medium text-[#1A1A1A] tabular-nums">
+                                  {formatUsdcExact(onChainTruth.principal)} USDC
+                                </span>
+                              </div>
+                              <div className="flex justify-between items-center text-[#52606D]">
+                                <span>Liquid Reserve (10%)</span>
+                                <span className="font-medium text-[#1A1A1A] tabular-nums">
+                                  {formatUsdcExact(onChainTruth.liquidReserve)} USDC
+                                </span>
+                              </div>
+                              <div className="flex justify-between items-center text-[#52606D]">
+                                <span>DeFindex Vault Value</span>
+                                <span className="font-medium text-[#1A1A1A] tabular-nums">
+                                  {formatUsdcExact(onChainTruth.defindexValue)} USDC
+                                </span>
+                              </div>
+                              <div className="flex justify-between items-center pt-1 mt-1 border-t border-[#E3F3E9] font-semibold text-[#1A1A1A]">
+                                <span>Total Live Value</span>
+                                <span className="text-[#2E8555] tabular-nums">
+                                  {formatUsdcExact(onChainTruth.liveBalance)} USDC
+                                </span>
+                              </div>
+                              <div className="flex justify-between items-center pt-1 text-[10.5px] text-[#6B7280]">
+                                <span>Live Soroban Mainnet · 10s sync</span>
+                                {onChainTruth.defindexVaultAddress && (
+                                  <a
+                                    href={`https://stellar.expert/explorer/public/contract/${onChainTruth.defindexVaultAddress}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[#2E8555] font-semibold hover:underline"
+                                  >
+                                    Verify DeFindex Vault ↗
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                   <div className="flex justify-between items-center text-[13px] mt-1">
                     <span className="text-[#757575]">Created at</span>

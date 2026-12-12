@@ -3,9 +3,11 @@ import {
   Check, X, ChevronDown, Landmark, Smartphone, Wallet, RefreshCw, QrCode, Link2, Search, CircleDollarSign, Loader2, ChevronLeft
 } from "lucide-react";
 import { FIAT_CURRENCIES } from "../../utils/constants";
+import { formatYieldUsdc } from "../../utils/formatYield";
 import { EscrowPayment } from "./ClaimPage"; 
 
-// 🌟 THE FIX: Standardized API routing for Vercel/Netlify deployments
+
+// Standardized API routing for Vercel/Netlify deployments
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:3001/api";
 
 interface AcceptPaymentProps {
@@ -125,7 +127,7 @@ export const AcceptPayment = ({ paymentData, apy = null, onSuccess }: AcceptPaym
   const [transactionDate, setTransactionDate] = useState<Date | null>(null);
   const [now, setNow] = useState(new Date());
 
-  // 🌟 STRICT SPLIT ORACLE STATES
+  // STRICT SPLIT ORACLE STATES
   const [fiatConfig, setFiatConfig] = useState<any>(null);
   const [nigerianBanks, setNigerianBanks] = useState<{name: string, code?: string}[]>(PROVIDERS.NGN);
   const [nonNgInstitutions, setNonNgInstitutions] = useState<{name: string, code?: string}[]>([]);
@@ -167,11 +169,11 @@ export const AcceptPayment = ({ paymentData, apy = null, onSuccess }: AcceptPaym
     if (!currencyCode || !payoutMethod) return;
     if (payoutMethod === "external_wallet" || payoutMethod === "moneygram" || payoutMethod === "pix") return;
     if (currencyCode === "NGN" && payoutMethod === "bank") return; // Skip because NG banks are already loaded!
-    if (currencyCode === "EUR" && !selectedCountry) return; // 🌟 Wait for EUR country selection
+    if (currencyCode === "EUR" && !selectedCountry) return; // Wait for EUR country selection
 
     const fetchDynamicInstitutions = async () => {
       try {
-        // 🌟 Use selectedCountry if EUR, otherwise fallback to the map
+        // Use selectedCountry if EUR, otherwise fallback to the map
         const country = currencyCode === "EUR" ? selectedCountry : (CURRENCY_TO_COUNTRY[currencyCode] || "KE");
         const channel = payoutMethod === "bank" ? "BANK_ACCOUNT" : "MOBILE_MONEY";
         
@@ -377,7 +379,7 @@ export const AcceptPayment = ({ paymentData, apy = null, onSuccess }: AcceptPaym
   const renderProviderList = () => {
     let list: {name: string, code?: string}[] = [];
     
-    // 🌟 STRICT SEPARATION FOR DROPDOWN
+    // STRICT SEPARATION FOR DROPDOWN
     if (payoutMethod === "external_wallet") list = PROVIDERS.external_wallet || [];
     else if (currencyCode === "NGN" && payoutMethod === "bank") list = nigerianBanks;
     else if (nonNgInstitutions.length > 0) list = nonNgInstitutions;
@@ -456,7 +458,7 @@ export const AcceptPayment = ({ paymentData, apy = null, onSuccess }: AcceptPaym
       else if ((payoutMethod === "bank" || payoutMethod === "mobile_money") && currencyCode !== "NGN" && paymentInfo.providerCode && paymentInfo.accountNumber.length >= 6) {
         setIsResolvingName(true); setAccountError(""); setHasResolvedName(false);
         try {
-          // 🌟 Use selectedCountry if EUR, otherwise fallback to the map
+          // Use selectedCountry if EUR, otherwise fallback to the map
           const country = currencyCode === "EUR" ? selectedCountry : (CURRENCY_TO_COUNTRY[currencyCode!] || "KE");
           
           const res = await fetch(`${API_BASE}/institutions/lookup`, {
@@ -916,7 +918,7 @@ export const AcceptPayment = ({ paymentData, apy = null, onSuccess }: AcceptPaym
                   </div>
 
 
-                  {/* 🌟 NEW: Dynamic European Country Selector */}
+                  {/* Dynamic European Country Selector */}
                   {currencyCode === 'EUR' && (
                     <div className="mb-10 relative animate-in fade-in slide-in-from-top-2 duration-300 z-40">
                       <div 
@@ -981,7 +983,7 @@ export const AcceptPayment = ({ paymentData, apy = null, onSuccess }: AcceptPaym
                     </div>
                   )}
 
-                  {/* 🌟 MODIFY THIS LINE to hide withdrawal methods until a EUR country is picked */}
+                  {/* MODIFY THIS LINE to hide withdrawal methods until a EUR country is picked */}
                   <div className={`transition-all duration-300 ${(!currencyCode || (currencyCode === 'EUR' && !selectedCountry)) ? 'hidden' : 'block'}`}>
                     <h3 className="text-[14px] font-medium text-[#111827] mb-3">Withdrawal method</h3>
                     
@@ -1106,7 +1108,7 @@ export const AcceptPayment = ({ paymentData, apy = null, onSuccess }: AcceptPaym
                                 </>
                               )}
 
-                              {/* 🌟 THE FIX: Upgraded External Wallet Verifier */}
+                              {/* Upgraded External Wallet Verifier */}
                               {payoutMethod === "external_wallet" && (
                                 <div className="space-y-3">
                                   <div className="relative">
@@ -1267,8 +1269,8 @@ export const AcceptPayment = ({ paymentData, apy = null, onSuccess }: AcceptPaym
 
                 <div className="flex justify-between items-center text-[13px] pt-2 border-t border-[#F3F4F6]">
                   <span className="text-[#4B5563]">Yield earned</span>
-                  <span className="font-semibold text-[#059669]">
-                    ${finalYieldEarned.toFixed(2)}
+                  <span className="font-semibold text-[#059669] tabular-nums">
+                    +${formatYieldUsdc(finalYieldEarned)}
                   </span>
                 </div>
                 <div className="flex justify-between items-center text-[13px]">

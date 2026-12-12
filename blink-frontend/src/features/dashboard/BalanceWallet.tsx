@@ -3,6 +3,7 @@ import { WithdrawalFlow } from "./WithdrawalFlow";
 import { RequestPaymentFlow } from "./RequestPaymentFlow";
 import { DepositFlow } from "./Deposit/DepositFlow";
 import { useStore } from "../../store/useStore"; 
+import { formatYieldUsdc } from "../../utils/formatYield";
 import { api } from "../../lib/api";
 
 import { 
@@ -379,7 +380,7 @@ export const BalanceWallet = ({ isFetching }: BalanceWalletProps) => {
   const subBalances = [
     { label: "Ledger", value: currencyFormatter.format(ledgerBalance) }, 
     { label: "Escrowed", value: currencyFormatter.format(escrowedAmount) },     
-    { label: "Yield earned", value: currencyFormatter.format(totalYieldGenerated) },   
+    { label: "Yield earned", value: totalYieldGenerated > 0 && totalYieldGenerated < 0.01 ? `$${formatYieldUsdc(totalYieldGenerated)}` : currencyFormatter.format(totalYieldGenerated) },
   ];
 
   const getStatusColor = (status: string) => {
