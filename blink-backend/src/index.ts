@@ -67,6 +67,7 @@ import { provisionAdmin, finalizeAdminSetup, upgradeAdminClearance, getAdminTeam
 import { YieldController } from './controllers/YieldController';
 import { startYieldMonitor } from './workers/yieldMonitor';
 import { EscrowEventIndexer } from './services/EscrowEventIndexer';
+import { metricsMiddleware, metricsHandler, startMetricsRefreshLoop, stopMetricsRefreshLoop } from './metrics';
 import { AnalyticsController } from './controllers/AnalyticsController';
 
 // 🛡️ CRITICAL: Hard stop if JWT Secret is missing
@@ -149,6 +150,9 @@ const limiter = rateLimit({
 });
 
 app.use('/api', limiter);
+
+app.use(metricsMiddleware);
+app.get('/metrics', metricsHandler);
 
 app.get('/api/health', (_req, res) => res.json({
   message: 'Blink API is secure and aligned with Soroban state!',
@@ -457,6 +461,23 @@ app.patch('/api/admin/notifications/read', authenticateToken, requireAdmin, asyn
     res.json({ success: true });
   } catch {
     res.status(500).json({ error: "Failed to clear notifications" });
+  }
+});
+
+app.post('/api/admin/alerts/test', authenticateToken, requireAdmin, async (req, res) => {
+  try {
+    const note = typeof req.body?.message === 'string' && req.body.message.trim()
+      ? req.body.message.trim()
+      : 'Manual SRE alerting verification triggered from Blink Mainnet Ops.';
+    const result = await NotificationService.alertAdmin(
+      'system_alert',
+      'SRE Alert Pipeline Verification',
+      note,
+      { forceExternal: true, severity: 'warning' }
+    );
+    res.json({ success: true, delivery: result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Alert test failed' });
   }
 });
 
@@ -1232,6 +1253,7 @@ const server = app.listen(PORT, () => {
     SorobanEventListener.startListening();
     startYieldMonitor();
     EscrowEventIndexer.start();
+    startMetricsRefreshLoop();
     startEnterpriseCronJobs();
 
     const sweeper = new SorobanSweeper();
@@ -1264,6 +1286,7 @@ const gracefulShutdown = async (signal: string, err?: any) => {
     clearInterval(expiryCron);
     if (depositSweeperInterval) clearInterval(depositSweeperInterval);
     EscrowEventIndexer.stop();
+    stopMetricsRefreshLoop();
     logger.info('[System] Local intervals and sweepers cleared.');
 
     server.close(() => logger.info('[System] HTTP server closed.'));

@@ -248,6 +248,7 @@ export class EscrowEventIndexer {
           server,
           chunk,
           startLedger,
+          latest.sequence,
           factoryId,
           contractToClaim
         );
@@ -281,10 +282,21 @@ export class EscrowEventIndexer {
     }
   }
 
+  private static cursorToLedger(cursor?: string): number {
+    if (!cursor) return 0;
+    try {
+      const toid = BigInt(cursor.split("-")[0]);
+      return Number(toid >> 32n);
+    } catch {
+      return 0;
+    }
+  }
+
   private static async fetchAndPersistChunk(
     server: rpc.Server,
     contractIds: string[],
     startLedger: number,
+    targetLatestLedger: number,
     factoryId: string,
     contractToClaim: Map<string, string>
   ): Promise<number> {
@@ -293,7 +305,7 @@ export class EscrowEventIndexer {
     let pages = 0;
     let inserted = 0;
 
-    while (pages < 10) {
+    while (pages < 25) {
       const response = await server.getEvents(
         cursor
           ? { cursor, filters, limit: 100 }
@@ -307,8 +319,15 @@ export class EscrowEventIndexer {
       }
 
       pages++;
-      if (events.length < 100 || !response.cursor) break;
-      cursor = response.cursor;
+      const nextCursor = response.cursor;
+      if (!nextCursor || nextCursor === cursor) break;
+
+      // Soroban RPC scans up to ~10k ledgers per page even when events.length < 100.
+      // Only stop early once the cursor has actually reached targetLatestLedger.
+      const scannedLedger = this.cursorToLedger(nextCursor);
+      if (events.length < 100 && scannedLedger >= targetLatestLedger) break;
+
+      cursor = nextCursor;
     }
 
     return inserted;

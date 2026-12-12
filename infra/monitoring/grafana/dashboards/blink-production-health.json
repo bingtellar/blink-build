@@ -1,0 +1,115 @@
+{
+  "uid": "blink-mainnet-health",
+  "title": "Blink Mainnet — Production Health & Soroban SLA",
+  "tags": ["blink", "stellar", "mainnet", "scf"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "API Status",
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "blink-prometheus" },
+      "targets": [{ "expr": "up{job=\"blink-backend\"}", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "1": { "text": "UP", "color": "green" }, "0": { "text": "DOWN", "color": "red" } } }
+          ]
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Postgres Health",
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "blink-prometheus" },
+      "targets": [{ "expr": "blink_postgres_up", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "1": { "text": "HEALTHY", "color": "green" }, "0": { "text": "DEGRADED", "color": "red" } } }
+          ]
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Active Escrows",
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "blink-prometheus" },
+      "targets": [{ "expr": "blink_active_escrows_count", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Active Escrow TVL (USDC)",
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "blink-prometheus" },
+      "targets": [{ "expr": "blink_active_escrow_tvl_usdc", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "currencyUSD" } }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Soroban Indexer Lag (Ledgers)",
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "blink-prometheus" },
+      "targets": [{ "expr": "blink_indexer_lag_ledgers", "refId": "A" }]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Fiat Settlement SLA (%)",
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "blink-prometheus" },
+      "targets": [{ "expr": "blink_fiat_settlement_success_rate", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "percent" } }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "HTTP Request Rate (req/sec)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "blink-prometheus" },
+      "targets": [{ "expr": "sum by (status_code) (rate(blink_http_requests_total[1m]))", "legendFormat": "HTTP {{status_code}}", "refId": "A" }]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "API Latency p50 / p95 / p99 (seconds)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "blink-prometheus" },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(blink_http_request_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p50", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(blink_http_request_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p95", "refId": "B" },
+        { "expr": "histogram_quantile(0.99, sum(rate(blink_http_request_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p99", "refId": "C" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Indexed Soroban Events by Type",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "blink-prometheus" },
+      "targets": [{ "expr": "blink_indexer_events_indexed_total", "legendFormat": "{{event_name}}", "refId": "A" }]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Node.js Heap & Event Loop Lag",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "blink-prometheus" },
+      "targets": [
+        { "expr": "nodejs_heap_size_used_bytes / 1024 / 1024", "legendFormat": "Heap Used (MB)", "refId": "A" },
+        { "expr": "nodejs_eventloop_lag_p99_seconds * 1000", "legendFormat": "Event Loop p99 (ms)", "refId": "B" }
+      ]
+    }
+  ]
+}

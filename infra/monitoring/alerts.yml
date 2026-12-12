@@ -1,0 +1,43 @@
+groups:
+  - name: blink_mainnet_sla
+    rules:
+      - alert: BlinkBackendDown
+        expr: up{job="blink-backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Blink Mainnet API is down"
+          description: "Prometheus failed to scrape blink-backend:3001/metrics for 1 minute."
+
+      - alert: BlinkPostgresDown
+        expr: blink_postgres_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Blink Postgres health check failing"
+
+      - alert: BlinkHigh5xxErrorRate
+        expr: (sum(rate(blink_http_requests_total{status_code=~"5.."}[5m])) / clamp_min(sum(rate(blink_http_requests_total[5m])), 1)) > 0.02
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Blink API 5xx error rate exceeded 2%"
+
+      - alert: BlinkHighP95Latency
+        expr: histogram_quantile(0.95, sum(rate(blink_http_request_duration_seconds_bucket[5m])) by (le)) > 1.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Blink API p95 latency exceeded 1.5s"
+
+      - alert: BlinkSorobanIndexerLag
+        expr: blink_indexer_lag_ledgers > 120
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Soroban Escrow Event Indexer lag exceeded 120 ledgers (~10m)"

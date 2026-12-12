@@ -16,6 +16,7 @@ import { AdminTransactions } from "./AdminTransactions";
 import { AdminRevenue } from "./AdminRevenue";
 import { AdminGlobalSearch } from "./AdminGlobalSearch";
 import { AdminEscrowControl } from "./AdminEscrowControl";
+import { AdminIndexerFeed } from "./AdminIndexerFeed";
 
 import { StatusBadge, timeAgo } from "./AdminHelpers";
 import { DashboardOverview } from "./DashboardOverview";
@@ -556,6 +557,8 @@ export const AdminDashboard = () => {
             <NavItem icon={Key} label="Access Control" tabId="Access Management" active={activeTab === "Access Management"} />
             <NavItem icon={Settings} label="Settings" active={activeTab === "Settings"} />
             <NavItem icon={ShieldAlert} label="Escrow Override" tabId="Escrow Override" active={activeTab === "Escrow Override"} />
+            <NavItem icon={Activity} label="Soroban Indexer" tabId="Soroban Indexer" active={activeTab === "Soroban Indexer"} />
+
           </div>
         </div>
         <div className="p-4 border-t border-[#EAEAEA]">
@@ -678,6 +681,10 @@ export const AdminDashboard = () => {
 
           {activeTab === "Escrow Override" && (
             <AdminEscrowControl />
+          )}
+
+          {activeTab === "Soroban Indexer" && (
+            <AdminIndexerFeed />
           )}
 
           {activeTab === "Settings" && (
