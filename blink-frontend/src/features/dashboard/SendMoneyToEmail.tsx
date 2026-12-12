@@ -174,7 +174,10 @@ const sanitizeBlockchainError = (errorMsg: string): string => {
 export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startInBulkMode }: SendMoneyProps) => {
   // Fetch live yield from the backend Oracle
   const { apy, isLoading: isYieldLoading } = useYieldOracle();
-  const SYSTEM_APY = apy !== null ? apy / 100 : 0; // Convert live APY % to decimal; 0 while syncing
+  // Matches BlinkVault Lock params: 90% invested in Blend (reserve_ratio_bps = 1000), 5% fee on yield (platform_fee_bps = 500)
+  const NET_LOCK_MULTIPLIER = 0.90 * 0.95;
+  const displayNetApy = apy !== null ? Number((apy * NET_LOCK_MULTIPLIER).toFixed(2)) : null;
+  const SYSTEM_APY = displayNetApy !== null ? displayNetApy / 100 : 0;
 
   // 🌟 PERFECTED: Rely strictly on the globally locked Zustand state
   const activeAccount = useStore((state: any) => state.activeAccount);
@@ -412,7 +415,12 @@ export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startIn
   }, [groupRecipients, claimableAfter]);
 
 
+  const isLockEscrow = Boolean(effectiveClaimDate || effectiveDueDate);
+
   const aggregatedYieldData = useMemo(() => {
+    if (!isLockEscrow || SYSTEM_APY <= 0) {
+      return { hasDueDates: false, daily: "0.0000", weekly: "0.0000" };
+    }
     const dailyYield = (finalTotalAmount * SYSTEM_APY) / 365;
     const weeklyYield = (finalTotalAmount * SYSTEM_APY) / 52;
 
@@ -465,7 +473,7 @@ export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startIn
     }
 
     return { hasDueDates: false, daily: dailyYield.toFixed(4), weekly: weeklyYield.toFixed(4) };
-  }, [finalTotalAmount, dueDate, effectiveDueDate, groupRecipients, SYSTEM_APY]);
+  }, [finalTotalAmount, dueDate, effectiveDueDate, groupRecipients, SYSTEM_APY, isLockEscrow]);
 
   const renderContextAwareText = (amountObj: any, dateStr?: string | null, isTwoLines: boolean = false) => {
     if (amountObj?.totalEarned && dateStr) {
@@ -1427,37 +1435,54 @@ export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startIn
                       )}
 
                       {finalTotalAmount > 0 && !isMainDateParadox && (
-                        <div className="bg-[#E8F5E9] border border-[#C6F6D5] rounded-xl p-3 flex items-start gap-2 shadow-sm animate-in fade-in">
-                          {isYieldLoading ? (
-                            <Loader2 size={16} className="text-[#34A853] shrink-0 mt-0.5 animate-spin" />
-                            ) : (
-                            <Check size={16} className="text-[#34A853] shrink-0 mt-0.5" />
-                          )}
-                        <div>
-                        <p className="text-[12px] font-bold text-[#1A1A1A] mb-0.5 flex items-center gap-2">
-                        Yield Alert
-                          {isYieldLoading ? (
-                            <span className="w-12 h-3 bg-[#C6F6D5] animate-pulse rounded"></span>
-                          ) : apy !== null ? (
-                            <span className="text-[#34A853]">({apy}% APY)</span>
-                          ) : (
-                            <span className="text-[#34A853]">(Variable APY · syncing)</span>
-                          )}
-                        </p>
-                        <p className="text-[11px] text-[#34A853] font-medium">
+                        isLockEscrow ? (
+                          <div className="bg-[#E8F5E9] border border-[#C6F6D5] rounded-xl p-3 flex items-start gap-2 shadow-sm animate-in fade-in">
                             {isYieldLoading ? (
-                              "Calculating real-time market yield..."
-                            ) : apy !== null ? (
-                              renderContextAwareText(
-                                aggregatedYieldData,
-                                aggregatedYieldData.formattedDate
-                              )
+                              <Loader2 size={16} className="text-[#34A853] shrink-0 mt-0.5 animate-spin" />
                             ) : (
-                              "Funds earn live variable yield on DeFindex via Blend while in escrow."
+                              <Check size={16} className="text-[#34A853] shrink-0 mt-0.5" />
                             )}
-                          </p>
-                        </div>
-                      </div>
+                            <div>
+                              <p className="text-[12px] font-bold text-[#1A1A1A] mb-0.5 flex items-center gap-2">
+                                Yield Alert
+                                {isYieldLoading ? (
+                                  <span className="w-12 h-3 bg-[#C6F6D5] animate-pulse rounded"></span>
+                                ) : displayNetApy !== null ? (
+                                  <span className="text-[#34A853]">(~{displayNetApy}% est. net APY)</span>
+                                ) : (
+                                  <span className="text-[#34A853]">(Variable APY · syncing)</span>
+                                )}
+                              </p>
+                              <p className="text-[11px] text-[#34A853] font-medium">
+                                {isYieldLoading ? (
+                                  "Calculating real-time market yield..."
+                                ) : displayNetApy !== null ? (
+                                  renderContextAwareText(
+                                    aggregatedYieldData,
+                                    aggregatedYieldData.formattedDate
+                                  )
+                                ) : (
+                                  "90% of locked funds earn live variable yield on DeFindex via Blend."
+                                )}
+                              </p>
+                              <p className="text-[10px] text-[#4B5563] mt-1">
+                                Est. net variable rate on 90% Blend allocation after 5% yield fee. Settled on-chain at claim.
+                              </p>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="bg-[#F9FAFB] border border-[#E5E7EB] rounded-xl p-3 flex items-start gap-2 shadow-sm animate-in fade-in">
+                            <AlertCircle size={16} className="text-[#6B7280] shrink-0 mt-0.5" />
+                            <div>
+                              <p className="text-[12px] font-bold text-[#1A1A1A] mb-0.5">
+                                Instant Escrow (0% Yield)
+                              </p>
+                              <p className="text-[11px] text-[#6B7280] font-medium">
+                                100% stays liquid for immediate withdrawal. Set a Claim After or Due Date above to earn live DeFindex yield{displayNetApy !== null ? ` (~${displayNetApy}% est. net APY)` : ""}.
+                              </p>
+                            </div>
+                          </div>
+                        )
                       )}
 
                       <div className="bg-white border border-[#D1D5DB] rounded-xl p-3 shadow-sm focus-within:border-[#111827] focus-within:ring-1 focus-within:ring-[#111827] transition-all relative">
@@ -1706,15 +1731,17 @@ export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startIn
                       minimumFractionDigits: 2,
                     })}
                   </div>
-                  <div className="text-[12px] font-medium text-[#34A853] mt-2 text-center">
-                    {apy !== null ? (
+                  <div className={`text-[12px] font-medium mt-2 text-center ${isLockEscrow ? "text-[#34A853]" : "text-[#6B7280]"}`}>
+                    {!isLockEscrow ? (
+                      "100% liquid • Ready for immediate claim"
+                    ) : displayNetApy !== null ? (
                       renderContextAwareText(
                         aggregatedYieldData,
                         aggregatedYieldData.formattedDate,
                         true
                       )
                     ) : (
-                      "Earning live variable yield on DeFindex via Blend"
+                      "Earning live variable yield on Blend via DeFi rails"
                     )}
                   </div>
                 </div>
@@ -1835,11 +1862,10 @@ export const SendMoneyToEmail = ({ onClose, prefillEmail, prefillAmount, startIn
               ) : (
                 <>
                   {groupRecipients.map((recipient) => {
-                    const rowYield = calculateYieldData(
-                      recipient.amount,
-                      recipient.dueDate,
-                      SYSTEM_APY
-                    );
+                    const rowIsLock = Boolean(recipient.claimableAfter || recipient.dueDate);
+                    const rowYield = rowIsLock
+                      ? calculateYieldData(recipient.amount, recipient.dueDate, SYSTEM_APY)
+                      : null;
                     const hasRowParadox = checkParadox(
                       recipient.claimableAfter,
                       recipient.dueDate
