@@ -136,8 +136,8 @@ export const executeOnChainRefund = async (destinationAddress: string, amountUsd
 // Forwards USDC from Blink Treasury -> Basecor Liquidity Wallet via classic Stellar Payment
 // so Bingtellar Basecor's Horizon watcher confirms the deposit immediately.
 const forwardTreasuryToLiquidityWallet = async (destinationAddress: string, amountUsdc: number): Promise<string> => {
-  const treasurySecret = process.env.TREASURY_SECRET;
-  if (!treasurySecret) throw new Error("CRITICAL: TREASURY_SECRET is missing for liquidity settlement.");
+  const treasurySecret = process.env.TREASURY_SECRET || process.env.PLATFORM_FUNDING_SECRET;
+  if (!treasurySecret) throw new Error("CRITICAL: Missing TREASURY_SECRET / PLATFORM_FUNDING_SECRET for liquidity settlement.");
 
   const treasuryKeypair = Keypair.fromSecret(treasurySecret);
   if (treasuryKeypair.publicKey() === destinationAddress) {
@@ -511,9 +511,10 @@ export const FiatController = {
                 if (hostFunc.switch().name !== 'hostFunctionTypeInvokeContract') throw new Error("Security validation failed: Payload is not a smart contract invocation.");
 
                 const invokeContract = hostFunc.invokeContract();
-                const contractIdStr = new Address(invokeContract.contractAddress()).toString();
-                const functionName = invokeContract.functionName().toString('utf8');
-                const args = invokeContract.args(); 
+                const contractIdStr = Address.fromScAddress(invokeContract.contractAddress()).toString();
+                const rawFnName = invokeContract.functionName();
+                const functionName = Buffer.isBuffer(rawFnName) ? rawFnName.toString('utf8') : String(rawFnName);
+                const args = invokeContract.args();
 
                 const expectedNativeTokenId = getStellarConfig().nativeTokenId;
                 if (contractIdStr !== expectedNativeTokenId) throw new Error("Security validation failed: Interacting with an unauthorized smart contract.");
@@ -521,21 +522,25 @@ export const FiatController = {
 
                 const expectedTreasury = process.env.TREASURY_ADDRESS || process.env.PLATFORM_TREASURY || process.env.VITE_TREASURY_ADDRESS;
                 const expectedStroops = BigInt(Math.round(usdcAmount * 10_000_000));
-                
+
                 const parsedDestination = scValToNative(args[1]);
                 const parsedAmount = scValToNative(args[2]);
 
                 if (parsedDestination !== expectedTreasury) throw new Error("Security validation failed: The signed payload is routing funds to an unauthorized wallet.");
                 if (BigInt(parsedAmount) !== expectedStroops) throw new Error("Security validation failed: The signed blockchain payload does not match your requested withdrawal amount.");
 
-                // Execute Fee-Bump
+                // Execute Fee-Bump (guarantee outer fee covers Soroban innerTx resource fee)
                 const bingtellarGasKeypair = Keypair.fromSecret(platformSecret);
-                const feeBumpTx = TransactionBuilder.buildFeeBumpTransaction(bingtellarGasKeypair, "100000", innerTx, networkPassphrase);
+                const bumpedFee = String(Math.max(200_000, Number(innerTx.fee || 0) + 100_000));
+                const feeBumpTx = TransactionBuilder.buildFeeBumpTransaction(bingtellarGasKeypair, bumpedFee, innerTx, networkPassphrase);
                 feeBumpTx.sign(bingtellarGasKeypair);
 
                 const server = createSorobanServer();
                 const sendResponse = await server.sendTransaction(feeBumpTx);
-                if (sendResponse.status === "ERROR") throw new Error("Mempool rejected execution.");
+                if (sendResponse.status === "ERROR") {
+                    logger.error({ sendResponse }, "[Withdrawal] Soroban sendTransaction rejected fee-bump.");
+                    throw new Error(`Mempool rejected execution: ${sendResponse.errorResult?.toXDR('base64') || sendResponse.status}`);
+                }
 
                 // 🛡️ FINALITY LOCK
                 let txStatus = await server.getTransaction(sendResponse.hash);
@@ -551,6 +556,7 @@ export const FiatController = {
 
             } catch (blockchainError: any) {
                 const errorMsg = blockchainError.message || blockchainError.toString();
+                logger.error({ err: errorMsg, userId, usdcAmount }, "[Withdrawal] Blockchain execution failed");
                 
                 // 🛡️ RPC BLINDSPOT LOCK
                 const isAmbiguousRPC = errorMsg.includes('429') || errorMsg.includes('timeout') || errorMsg.includes('ECONNRESET') || errorMsg.includes('503');
