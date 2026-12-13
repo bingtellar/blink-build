@@ -72,6 +72,10 @@ const FIAT_CONFIG = {
   GHS: {
     methods: ['mobile_money'], rateToUsdc: 13.50, rateToFiat: 13.00,
     instructions: { mobile_money: { provider: "MTN Mobile Money", merchantId: "123456", note: "Use your Reference ID as the reference." } }
+  },
+  UGX: {
+    methods: ['mobile_money'], rateToUsdc: 3800.00, rateToFiat: 3750.00,
+    instructions: { mobile_money: { provider: "MTN Mobile Money / Airtel Money", merchantId: "BINGTELLAR", note: "Approve the Mobile Money push prompt using your Reference ID." } }
   }
 };
 

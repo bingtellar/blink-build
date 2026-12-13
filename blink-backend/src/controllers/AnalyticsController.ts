@@ -395,5 +395,65 @@ export const AnalyticsController = {
       logger.error({ err: error?.message || error }, "[Analytics] Forced resync failed");
       return res.status(500).json({ success: false, error: error?.message || "Resync failed" });
     }
+  },
+
+  getPilotSla: async (_req: Request, res: Response) => {
+    try {
+      const [fiatStats, escrowStats, indexedCount] = await Promise.all([
+        db
+          .select({
+            total: sql<number>`COUNT(*)::int`,
+            completed: sql<number>`COUNT(*) FILTER (WHERE LOWER(${transactions.status}) IN ('completed', 'settled', 'successful'))::int`,
+            failed: sql<number>`COUNT(*) FILTER (WHERE LOWER(${transactions.status}) IN ('failed', 'reversed'))::int`,
+            volumeUsdc: sql<number>`COALESCE(SUM(CASE WHEN LOWER(${transactions.status}) IN ('completed', 'settled', 'successful') THEN CAST(${transactions.amount} AS NUMERIC) ELSE 0 END), 0)::float`,
+          })
+          .from(transactions)
+          .where(inArray(transactions.type, ['withdrawal', 'fiat_deposit', 'deposit', 'payment', 'incoming_escrow'])),
+        db
+          .select({
+            totalEscrows: sql<number>`COUNT(*)::int`,
+            totalVolumeUsdc: sql<number>`COALESCE(SUM(CAST(${escrows.amountLocked} AS NUMERIC)), 0)::float`,
+          })
+          .from(escrows)
+          .where(sql`${escrows.contractId} LIKE 'C%' AND LENGTH(${escrows.contractId}) = 56`),
+        db
+          .select({ count: sql<number>`COUNT(*)::int` })
+          .from(onchainEscrowEvents),
+      ]);
+
+      const completed = fiatStats[0]?.completed || 0;
+      const failed = fiatStats[0]?.failed || 0;
+      const terminal = completed + failed;
+      const successRatePct = terminal > 0 ? Number(((completed / terminal) * 100).toFixed(2)) : 100;
+
+      return res.json({
+        success: true,
+        network: IS_MAINNET ? "mainnet" : "testnet",
+        supportedMarkets: [
+          { country: "Nigeria", currency: "NGN", rails: ["BANK_ACCOUNT"] },
+          { country: "Kenya", currency: "KES", rails: ["MOBILE_MONEY", "BANK_ACCOUNT"] },
+          { country: "Ghana", currency: "GHS", rails: ["MOBILE_MONEY"] },
+          { country: "Uganda", currency: "UGX", rails: ["MOBILE_MONEY"] },
+        ],
+        slaTargets: {
+          successRatePctMin: 98.0,
+          settlementTimeSecMax: 300,
+        },
+        liveMetrics: {
+          totalTransactions: fiatStats[0]?.total || 0,
+          completedTransactions: completed,
+          failedTransactions: failed,
+          successRatePct,
+          settledVolumeUsdc: Number((fiatStats[0]?.volumeUsdc || 0).toFixed(2)),
+          mainnetEscrowsDeployed: escrowStats[0]?.totalEscrows || 0,
+          mainnetEscrowVolumeUsdc: Number((escrowStats[0]?.totalVolumeUsdc || 0).toFixed(2)),
+          indexedSorobanEvents: indexedCount[0]?.count || 0,
+        },
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error: any) {
+      logger.error({ err: error?.message || error }, "[Analytics] Failed to compute Pilot SLA metrics");
+      return res.status(500).json({ success: false, error: "Failed to compute Pilot SLA metrics." });
+    }
   }
 };

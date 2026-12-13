@@ -283,7 +283,7 @@ export const MobileMoneyDeposit = ({ fiatConfig, onClose, onBack, onSuccess, act
               <div className="space-y-3 mb-6">
                 <div className="bg-white border border-gray-200 focus-within:border-black focus-within:ring-1 focus-within:ring-black rounded-[16px] p-3.5 transition-all">
                   <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1.5 block">Phone Number</span>
-                  <input type="tel" placeholder={`e.g. +${selectedCurrency.code === "KES" ? "254" : selectedCurrency.code === "GHS" ? "233" : "000"} 700 000 000`} value={momoPhoneNumber} onChange={(e) => setMomoPhoneNumber(e.target.value)} className="w-full text-[14px] font-bold outline-none placeholder-gray-300 bg-transparent text-[#1A1A1A]" />
+                  <input type="tel" placeholder={`e.g. +${selectedCurrency.code === "KES" ? "254" : selectedCurrency.code === "GHS" ? "233" : selectedCurrency.code === "UGX" ? "256" : "000"} 700 000 000`} value={momoPhoneNumber} onChange={(e) => setMomoPhoneNumber(e.target.value)} className="w-full text-[14px] font-bold outline-none placeholder-gray-300 bg-transparent text-[#1A1A1A]" />
                 </div>
                 <div className="bg-white border border-gray-200 focus-within:border-black focus-within:ring-1 focus-within:ring-black rounded-[16px] p-3.5 transition-all">
                   <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1.5 block">Account Holder Name</span>

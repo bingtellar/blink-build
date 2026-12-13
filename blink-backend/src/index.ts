@@ -690,6 +690,7 @@ app.get('/api/yield-metrics', YieldController.getMetrics);
 // 📡 SOROBAN ESCROW EVENT INDEXER SUBGRAPH (SCF DELIVERABLE 4)
 // =========================================================================
 app.get('/api/analytics/onchain-events', pollingLimiter, AnalyticsController.getOnChainEvents);
+app.get('/api/analytics/pilot-sla', pollingLimiter, AnalyticsController.getPilotSla);
 app.post('/api/admin/indexer/resync', authenticateToken, requireAdmin, AnalyticsController.resyncOnChainEvents);
 
 // =========================================================================
