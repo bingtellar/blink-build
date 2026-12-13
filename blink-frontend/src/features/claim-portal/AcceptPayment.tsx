@@ -1194,7 +1194,7 @@ export const AcceptPayment = ({ paymentData, apy = null, onSuccess }: AcceptPaym
                       {finalYieldEarned > 0 && (
                         <div className="flex justify-between text-[13px] font-medium text-[#059669]">
                           <span>Yield bonus (from Sender)</span>
-                          <span>+{finalYieldEarned.toFixed(2)} USDC</span>
+                          <span>+{formatYieldUsdc(finalYieldEarned)} USDC</span>
                         </div>
                       )}
                       <div className="flex justify-between text-[13px] font-medium text-[#4B5563]">

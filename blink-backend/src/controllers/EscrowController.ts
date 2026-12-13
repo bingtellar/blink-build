@@ -1110,7 +1110,7 @@ export const EscrowController = {
 
             await tx.insert(transactions).values({
               userId: escrowData.creatorId,
-              amount: actualYieldEarned.toFixed(4),
+              amount: actualYieldEarned.toFixed(7),
               type: "deposit",
               reference: `${claimId}_yield`,
               status: "completed",
@@ -1363,7 +1363,7 @@ export const EscrowController = {
 
             await tx.insert(transactions).values({
               userId: escrow.creatorId,
-              amount: actualYieldEarned.toFixed(4),
+              amount: actualYieldEarned.toFixed(7),
               type: "deposit",
               reference: `${claimId}_yield_internal`,
               status: "completed",

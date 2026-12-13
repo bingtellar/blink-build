@@ -1,3 +1,4 @@
+import { formatUsdcExact } from "../../../utils/formatYield";
 import { useState, useEffect, useMemo } from "react";
 import { X, Copy, Download, Loader2, RefreshCw, Pencil, ExternalLink } from "lucide-react";
 import { ModalProps, parseTransactionData, CurrencyIcon, DetailRow, generateReceiptPDF } from "./TransactionUtils";
@@ -169,10 +170,10 @@ export const DepositTransactionModal = ({ isOpen, onClose, transaction }: ModalP
             </p>
 
             <h3 className="text-[24px] font-bold text-[#1A1A1A] tracking-tight mb-0.5">
-              {isFiat ? `${fiatAmount!.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${fiatCurrency}` : `${usdcAmount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDC`}
+              {isFiat ? `${fiatAmount!.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${fiatCurrency}` : `${formatUsdcExact(usdcAmount)} USDC`}
             </h3>
             <p className="text-[11px] text-[#757575] font-medium">
-              ≈ {usdcAmount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDC
+              ≈ {formatUsdcExact(usdcAmount)} USDC
             </p>
 
             {/* Customized Context Banner */}

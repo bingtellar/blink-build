@@ -1,3 +1,4 @@
+import { formatYieldUsdc } from "../../../utils/formatYield";
 import { useState, useEffect, ReactElement, useMemo } from "react";
 import { 
   X, Loader2, ArrowDownLeft, Check, AlertCircle, Clock, ShieldCheck, Wallet, Landmark, ChevronLeft, Lock
@@ -378,7 +379,7 @@ export const ReceiveClaimModal = ({
                     {displayYield > 0 && (
                       <div className="flex justify-between items-center mb-2">
                         <span className="text-[12px] text-[#6B7280]">Yield Earned</span>
-                        <span className="text-[12px] font-medium text-[#34A853]">+{symbol}{displayYield.toFixed(2)}</span>
+                        <span className="text-[12px] font-medium text-[#34A853]">+{symbol}{formatYieldUsdc(displayYield)}</span>
                       </div>
                     )}
                     <div className="flex justify-between items-center pt-3 border-t border-[#EAEAEA] mt-3">

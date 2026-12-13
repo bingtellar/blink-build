@@ -1,3 +1,4 @@
+import { formatUsdcExact } from "../../utils/formatYield";
 import { useState, useMemo, useEffect } from "react";
 import { 
   Search, Filter, ChevronDown, MoreHorizontal, Loader2, Download, ArrowDownLeft, ArrowUpRight 
@@ -528,7 +529,7 @@ export const TransactionHistory = ({ accountId, onOpenDeposit, onRepeatTransacti
         const { usdcAmount, fiatAmount, fiatCurrency, isFiat } = parseTransactionData(tx);
         const dateStr = new Date(tx.date).toLocaleDateString('en-GB');
         const typeStr = tx.type.charAt(0).toUpperCase() + tx.type.slice(1);
-        const amountStr = isFiat ? `${fiatAmount!.toLocaleString("en-US", { minimumFractionDigits: 2 })} ${fiatCurrency}` : `${usdcAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })} USDC`;
+        const amountStr = isFiat ? `${fiatAmount!.toLocaleString("en-US", { minimumFractionDigits: 2 })} ${fiatCurrency}` : `${formatUsdcExact(usdcAmount)} USDC`;
         
         const safeDesc = tx.description ? tx.description.replace(/[\n\r]+/g, ' ') : 'N/A';
         const detailsStr = safeDesc.length > 25 ? safeDesc.substring(0, 22) + '...' : safeDesc;
@@ -760,7 +761,7 @@ export const TransactionHistory = ({ accountId, onOpenDeposit, onRepeatTransacti
                     </div>
                     <div className="text-right shrink-0 flex flex-col items-end">
                       <p className={`text-[14px] sm:text-[15px] font-bold tracking-tight ${isGreenIcon ? 'text-[#34A853]' : 'text-[#1A1A1A]'}`}>
-                        {isGreenIcon ? '+' : isRequest && !isPayer ? '' : '-'}{isFiat && fiatAmount !== null ? `${fiatAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} ${fiatCurrency}` : `${usdcAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} USDC`}
+                        {isGreenIcon ? '+' : isRequest && !isPayer ? '' : '-'}{isFiat && fiatAmount !== null ? `${fiatAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} ${fiatCurrency}` : `${formatUsdcExact(usdcAmount)} USDC`}
                       </p>
                       <p className={`text-[11px] sm:text-[12px] mt-0.5 font-medium ${getStatusColor(tx, isRequest)}`}>
                         {tx.type === 'bulk_payment' 
@@ -905,23 +906,23 @@ export const TransactionHistory = ({ accountId, onOpenDeposit, onRepeatTransacti
                 const linkedReq = isReq ? reqsDb.find((r: any) => r.reference === tx.reference || r.id === tx.reference) : null;
                 
                 let displayDisbursedStr = '-';
-                let displayTotalStr = `${usdcAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })} USDC`;
+                let displayTotalStr = `${formatUsdcExact(usdcAmount)} USDC`;
 
                 if (isReq && linkedReq) {
                   const displayDisbursed = isFiat ? (linkedReq.fiatAmountPaid || 0) : linkedReq.amountPaid;
                   displayDisbursedStr = `${displayDisbursed.toLocaleString("en-US", { minimumFractionDigits: 2 })} ${isFiat ? fiatCurrency : 'USDC'}`;
                 } else if (isWithdraw) {
-                   displayTotalStr = `${usdcAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })} USDC`;
+                   displayTotalStr = `${formatUsdcExact(usdcAmount)} USDC`;
                    displayDisbursedStr = isFiat && fiatAmount !== null ? `${fiatAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })} ${fiatCurrency}` : '-';
                 } else if (isDep) {
                    displayTotalStr = isFiat && fiatAmount !== null ? `${fiatAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })} ${fiatCurrency}` : '-';
-                   displayDisbursedStr = `${usdcAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })} USDC`;
+                   displayDisbursedStr = `${formatUsdcExact(usdcAmount)} USDC`;
                 } else {
-                   displayTotalStr = `${usdcAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })} USDC`;
+                   displayTotalStr = `${formatUsdcExact(usdcAmount)} USDC`;
                    if (isFiat && fiatAmount !== null) {
                      displayDisbursedStr = `${fiatAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })} ${fiatCurrency}`;
                    } else if ((tx as any).amountDisbursed > 0) {
-                     displayDisbursedStr = `${(tx as any).amountDisbursed.toLocaleString("en-US", { minimumFractionDigits: 2 })} USDC`;
+                     displayDisbursedStr = `${formatUsdcExact((tx as any).amountDisbursed)} USDC`;
                    }
                 }
 

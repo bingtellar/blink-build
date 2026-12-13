@@ -3,7 +3,7 @@ import { WithdrawalFlow } from "./WithdrawalFlow";
 import { RequestPaymentFlow } from "./RequestPaymentFlow";
 import { DepositFlow } from "./Deposit/DepositFlow";
 import { useStore } from "../../store/useStore"; 
-import { formatYieldUsdc } from "../../utils/formatYield";
+import { formatYieldUsdc, formatUsdcExact } from "../../utils/formatYield";
 import { api } from "../../lib/api";
 
 import { 
@@ -524,7 +524,7 @@ export const BalanceWallet = ({ isFetching }: BalanceWalletProps) => {
                   </div>
                   <div className="text-right flex flex-col items-end">
                     <p className={`text-[15px] font-bold tracking-tight ${isInbound ? 'text-[#34A853]' : 'text-[#1A1A1A]'}`}>
-                      {isInbound ? '+' : '-'}${parseFloat(tx.amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {isInbound ? '+' : '-'}${formatUsdcExact(parseFloat(tx.amount))}
                     </p>
                     {renderTransactionStatus(tx)}
                   </div>
@@ -700,7 +700,7 @@ export const BalanceWallet = ({ isFetching }: BalanceWalletProps) => {
                     </div>
                     <div className="text-right flex flex-col items-end">
                       <p className={`text-[15px] font-bold tracking-tight ${isInbound ? 'text-[#34A853]' : 'text-[#1A1A1A]'}`}>
-                        {isInbound ? '+' : '-'}${parseFloat(tx.amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        {isInbound ? '+' : '-'}${formatUsdcExact(parseFloat(tx.amount))}
                       </p>
                       {renderTransactionStatus(tx)}
                     </div>

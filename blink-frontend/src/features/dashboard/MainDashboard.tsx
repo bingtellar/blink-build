@@ -1,3 +1,4 @@
+import { formatYieldUsdc, formatUsdcExact } from "../../utils/formatYield";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { Routes, Route, useNavigate, useLocation } from "react-router-dom";
 import { DashboardLayout } from "../../components/layout/DashboardLayout";
@@ -764,7 +765,7 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
 
           const rowsHtml = txsToExport.map((tx: any) => {
             const date = new Date(tx.date || tx.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-            const txAmount = Number(tx.amount).toLocaleString('en-US', { minimumFractionDigits: 2 });
+            const txAmount = formatUsdcExact(Number(tx.amount));
             const txType = (tx.type || 'Transaction').toUpperCase();
             const txStatus = (tx.status || 'COMPLETED').toUpperCase();
 
@@ -1187,7 +1188,7 @@ export const MainDashboard = ({ onLogout }: MainDashboardProps) => {
                       {isDataLoading ? (
                         <div className="h-7 w-20 bg-gray-200 animate-pulse rounded-md mt-1"></div>
                       ) : (
-                        <div className="text-[18px] font-bold text-[#34A853]">+${totalYieldEarned.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                        <div className="text-[18px] font-bold text-[#34A853]">+${formatYieldUsdc(totalYieldEarned)}</div>
                       )}
                     </div>
                     <div>
